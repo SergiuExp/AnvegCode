@@ -88,6 +88,38 @@ fn move_to_items(cx: &App) -> Vec<MenuItem> {
         .collect()
 }
 
+/// A closed window's label: its name or its projects', and how many tabs
+/// it reopens with ("api, web +1 — 3 projects").
+pub fn recent_window_label(w: &anveg_core::recent_windows::RecentWindow, cx: &App) -> (String, usize) {
+    let m = model(cx).read(cx);
+    let names: Vec<String> = w
+        .projects
+        .iter()
+        .filter_map(|p| m.projects.get(p.project_id).map(|p| p.name.clone()))
+        .collect();
+    let label = w
+        .name
+        .clone()
+        .unwrap_or_else(|| crate::app_window::auto_name(&names));
+    (label, names.len())
+}
+
+/// File ▸ Open Recent: the closed windows with several projects.
+fn recent_window_items(cx: &App) -> Vec<MenuItem> {
+    let m = model(cx).read(cx);
+    m.recent_windows
+        .listed(&m.projects)
+        .take(8)
+        .map(|w| {
+            let (label, count) = recent_window_label(w, cx);
+            MenuItem::action(
+                format!("{label} — {count} projects"),
+                OpenRecentWindow { window: w.id },
+            )
+        })
+        .collect()
+}
+
 pub fn install(cx: &App) {
     let windows = open_window_items(cx);
     let recent: Vec<MenuItem> = model(cx)
@@ -98,7 +130,12 @@ pub fn install(cx: &App) {
         .take(15)
         .map(|p| MenuItem::action(p.name.clone(), OpenRecent { project_id: p.id }))
         .collect();
-    let mut recent_items = recent;
+    // Closed windows with several projects first, then the projects.
+    let mut recent_items = recent_window_items(cx);
+    if !recent_items.is_empty() && !recent.is_empty() {
+        recent_items.push(MenuItem::separator());
+    }
+    recent_items.extend(recent);
     if !recent_items.is_empty() {
         recent_items.push(MenuItem::separator());
     }

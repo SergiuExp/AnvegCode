@@ -54,6 +54,8 @@ gpui_kit::assets::icon_assets!(
         ShieldCheck,
         Wrench,
         Code,
+        // Recent windows (File ▸ Open Recent, the welcome window).
+        AppWindowMac,
     ]
 );
 

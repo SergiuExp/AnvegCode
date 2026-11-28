@@ -118,6 +118,11 @@ impl AppPaths {
         self.support_dir.join("commit-messages.json")
     }
 
+    /// `recent-windows.json`: closed windows with several projects.
+    pub fn recent_windows_file(&self) -> PathBuf {
+        self.support_dir.join("recent-windows.json")
+    }
+
     /// Create the directories if they do not exist.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [&self.support_dir, &self.logs_dir] {

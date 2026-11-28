@@ -1576,3 +1576,27 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] "No icon" leaves only the name on the button; "Automatic" goes back to the guess.
 - [ ] Both themes: the icons are crisp at the toolbar's size, and the picker's selected choice is clear.
 
+## Reopen a closed window with all its project tabs (owner's request, 2026-11-28)
+
+- Closing an app window that has **two or more project tabs** (its close button, ⌥⌘W, Close Window) now keeps it in a new list, `recent-windows.json` in the app's data folder. Each entry has:
+  - the window's name and frame;
+  - its project tabs in order, with the shown one;
+  - each project's state, as `state.json` keeps it (open files, sidebar tab and width, split, Notes and logs panels, expanded folders).
+- **File ▸ Open Recent** lists these windows first, as "Backend — 3 projects" or "api, web +1 — 3 projects", then the projects as before. **The welcome window** has a "Recent windows" section above "Recent projects", showing each window's name and projects, with × to remove one.
+- **Reopening one** opens a new window with its tabs, the same tab shown, its name and frame (full screen if it was), and takes it off the list. Closing it again puts it back at the top.
+  - Sessions are not resumed: closing the window stopped them on purpose. Each tab offers to continue its last session, as usual.
+  - A project that is already open in another window stays there. If every project is open elsewhere, the first one's window is shown.
+  - A project removed from the recent projects list is dropped from the windows too. A window with fewer than two known projects left is not listed.
+- **What's kept:** only windows with at least two tabs, since a single project is already a recent project. Closing the same set of projects again replaces the older entry. The last 10 are kept. Quitting doesn't add to the list, because the windows come back at launch from `state.json` as before. **Clear Menu** clears the windows too.
+- A window closed while a project asks a question (running sessions, unsaved files) is kept as it was when the close began, with all its tabs, if the close then goes through.
+
+**Verified (sandbox):** a window named "Backend" with tabs proj (Sessions tab), api-server (shown, Git tab) and newproj (Files tab), closed with the window's close button. `recent-windows.json` held it with the shown tab and each tab's sidebar tab. On the next launch the welcome window listed "Backend · proj · api-server · newproj" under Recent windows. Clicking it opened a "Backend" window with the three tabs, api-server shown on its Git tab and newproj on its Files tab, and the list was empty again. (On Linux GPUI quits when the last window closes, so the welcome window was checked on the next launch; on macOS it shows straight away.) Tests: `records_windows_with_several_projects` and `lists_only_windows_with_two_known_projects` (core). Not checked here: the macOS menu (Linux draws no menu bar).
+
+**Manual checks (Mac)**
+- [ ] A window with three projects, one with files open: close it (red button). The welcome window (if it was the last one) lists it under Recent windows, and File ▸ Open Recent lists it above the projects.
+- [ ] Choose it: the window comes back with the same name, tabs, shown tab, open files and size.
+- [ ] Reopen it while one of its projects is open in another window: that project stays where it is, and the others come back together.
+- [ ] Quit with the window open and relaunch: it comes back as before, and isn't added to Recent windows.
+- [ ] File ▸ Open Recent ▸ Clear Menu empties both lists; × on the welcome window removes one window.
+- [ ] A window with a single project isn't listed (the project is, as before).
+

@@ -146,8 +146,13 @@ fn install_actions(cx: &mut App) {
         let project_id = action.project_id;
         cx.defer(move |cx| windows::open_project(project_id, None, Vec::new(), cx));
     });
+    cx.on_action(|action: &OpenRecentWindow, cx| {
+        let id = action.window;
+        cx.defer(move |cx| windows::reopen_window(id, cx));
+    });
     cx.on_action(|_: &ClearRecent, cx| {
         let model = model(cx);
+        model.update(cx, |m, cx| m.clear_recent_windows(cx));
         let open: Vec<_> = model
             .read(cx)
             .windows

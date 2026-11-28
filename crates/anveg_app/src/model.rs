@@ -182,6 +182,8 @@ pub struct AppModel {
     save_task: Option<Task<()>>,
     /// The Git tab's unfinished and recent commit messages.
     pub commit_messages: anveg_core::commit_messages::CommitMessages,
+    /// Closed windows with several projects (File ▸ Open Recent).
+    pub recent_windows: anveg_core::recent_windows::RecentWindows,
     commit_messages_task: Option<Task<()>>,
     /// The plan's 5-hour and weekly use, from every session's status line
     /// (the same account for all). Memory only.
@@ -198,6 +200,7 @@ impl AppModel {
         let settings = Settings::load(&paths.settings_file());
         let projects = ProjectStore::load(&paths.projects_file());
         let commit_messages = anveg_core::commit_messages::CommitMessages::load(&paths.commit_messages_file());
+        let recent_windows = anveg_core::recent_windows::RecentWindows::load(&paths.recent_windows_file());
         let fswatch = match FsWatchService::new() {
             Ok(w) => Some(Arc::new(w)),
             Err(error) => {
@@ -235,6 +238,7 @@ impl AppModel {
             device_task: None,
             save_task: None,
             commit_messages,
+            recent_windows,
             commit_messages_task: None,
             plan_usage: PlanUsage::default(),
             plan_reset_task: None,
@@ -636,6 +640,10 @@ impl AppModel {
         if let Err(error) = self.projects.save(&self.paths.projects_file()) {
             tracing::error!(%error, "could not save projects");
         }
+        // A project removed from the list leaves the recent windows too.
+        if self.recent_windows.prune(&self.projects) {
+            self.save_recent_windows();
+        }
         // The menus read the model, so rebuild them after this update;
         // toolbar command shortcuts may have changed too.
         cx.defer(|cx| {
@@ -692,6 +700,56 @@ impl AppModel {
         }
         self.save_state_now(cx);
         cx.defer(|cx| crate::menus::install(cx));
+    }
+
+    /// An app window was closed (not by quitting): keep it in File ▸ Open
+    /// Recent when it had several projects.
+    pub fn window_closed_for_good(
+        &mut self,
+        window: anveg_core::recent_windows::RecentWindow,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quitting || !self.recent_windows.record(window) {
+            return;
+        }
+        self.recent_windows_changed(cx);
+    }
+
+    /// Take a closed window off the list, to reopen it.
+    pub fn take_recent_window(
+        &mut self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> Option<anveg_core::recent_windows::RecentWindow> {
+        let window = self.recent_windows.take(id)?;
+        self.recent_windows_changed(cx);
+        Some(window)
+    }
+
+    pub fn forget_recent_window(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.recent_windows.forget(id) {
+            self.recent_windows_changed(cx);
+        }
+    }
+
+    pub fn clear_recent_windows(&mut self, cx: &mut Context<Self>) {
+        if !self.recent_windows.windows.is_empty() {
+            self.recent_windows.windows.clear();
+            self.recent_windows_changed(cx);
+        }
+    }
+
+    fn recent_windows_changed(&mut self, cx: &mut Context<Self>) {
+        self.save_recent_windows();
+        cx.defer(|cx| crate::menus::install(cx));
+        cx.notify();
+    }
+
+    /// A small file, written as settings and projects are.
+    fn save_recent_windows(&self) {
+        if let Err(error) = self.recent_windows.save(&self.paths.recent_windows_file()) {
+            tracing::error!(%error, "could not save recent windows");
+        }
     }
 
     pub fn app_window(&self, id: Uuid) -> Option<&OpenAppWindow> {

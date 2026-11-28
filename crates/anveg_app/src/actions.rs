@@ -80,6 +80,13 @@ pub struct OpenRecent {
     pub project_id: Uuid,
 }
 
+/// File ▸ Open Recent ▸ <closed window>: reopen it with all its tabs.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = anveg, no_json)]
+pub struct OpenRecentWindow {
+    pub window: Uuid,
+}
+
 /// Window ▸ Move Project to Window ▸ <window>: move the shown project to
 /// the app window with this id.
 #[derive(Clone, PartialEq, Action)]

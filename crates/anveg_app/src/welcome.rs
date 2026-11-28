@@ -111,6 +111,20 @@ impl Render for Welcome {
                 )
             })
             .collect();
+        // Closed windows with several projects: (id, label, project names).
+        let windows: Vec<(Uuid, String, String)> = m
+            .recent_windows
+            .listed(&m.projects)
+            .map(|w| {
+                let (label, _) = crate::menus::recent_window_label(w, cx);
+                let names: Vec<String> = w
+                    .projects
+                    .iter()
+                    .filter_map(|p| m.projects.get(p.project_id).map(|p| p.name.clone()))
+                    .collect();
+                (w.id, label, names.join(" · "))
+            })
+            .collect();
         let claude_line: Option<(String, bool)> = match &m.claude {
             None => Some(("Looking for Claude Code…".to_owned(), false)),
             Some(info) if info.path.is_none() || info.version.is_none() => Some((
@@ -187,6 +201,25 @@ impl Render for Welcome {
                                     .on_click(|_, _, cx| crate::windows::prompt_publish_folder(cx)),
                             ),
                     )
+                    .when(!windows.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pt_2()
+                                .text_sm()
+                                .text_color(c.muted_foreground)
+                                .child("Recent windows"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .children(windows.into_iter().take(4).map(|(id, label, names)| {
+                                    recent_window_row(id, label, names, &c)
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .pt_2()
@@ -266,4 +299,52 @@ impl Render for Welcome {
                     ),
             )
     }
+}
+
+/// A closed window with several projects: click to reopen it whole.
+fn recent_window_row(id: Uuid, label: String, names: String, c: &Colors) -> gpui_kit::AnyElement {
+    div()
+        .id(SharedString::from(format!("recent-window-{id}")))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|el| el.bg(c.accent.opacity(0.5)))
+        .on_click(move |_, _, cx| crate::windows::reopen_window(id, cx))
+        .child(
+            Icon::from(gpui_kit::assets::IconName::AppWindowMac)
+                .size_4()
+                .text_color(c.muted_foreground),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_sm().truncate().child(label))
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(c.muted_foreground)
+                        .child(names),
+                ),
+        )
+        .child(
+            Button::new(SharedString::from(format!("forget-window-{id}")))
+                .ghost()
+                .size(ButtonSize::Sm)
+                .icon(Icon::from(gpui_kit::assets::IconName::Close))
+                .tooltip("Remove from list")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let model = model(cx);
+                    model.update(cx, |m, cx| m.forget_recent_window(id, cx));
+                }),
+        )
+        .into_any_element()
 }

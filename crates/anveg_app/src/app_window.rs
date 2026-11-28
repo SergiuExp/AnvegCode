@@ -12,6 +12,7 @@
 //! resume (`windows::move_project`).
 
 use anveg_core::config::{AppWindowState, SavedBounds, WindowState};
+use anveg_core::recent_windows::RecentWindow;
 use gpui_cn::MenuState;
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement,
@@ -50,6 +51,9 @@ pub struct AppWindow {
     /// one that asks first (running sessions, unsaved files) continues
     /// the close when the user confirms.
     pub closing: bool,
+    /// The window as it was when closing it began: kept in File ▸ Open
+    /// Recent once it has closed.
+    close_snapshot: Option<RecentWindow>,
     /// The pointer is over the full-screen window buttons (they show
     /// their glyphs, as macOS's do).
     pub buttons_hovered: bool,
@@ -132,6 +136,7 @@ impl AppWindow {
             bounds: Some(saved_bounds(window)),
             title: String::new(),
             closing: false,
+            close_snapshot: None,
             buttons_hovered: false,
             restore_fullscreen: false,
             tab_menu,
@@ -308,6 +313,11 @@ impl AppWindow {
     /// Close every project, asking as ⌘W does. True when all closed (the
     /// window can go); otherwise the project that asks is shown.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A close that continues after a question keeps the snapshot of
+        // the whole window, taken when it began.
+        if !self.closing || self.close_snapshot.is_none() {
+            self.close_snapshot = Some(self.snapshot(cx));
+        }
         self.closing = true;
         while let Some(first) = self.projects.first().cloned() {
             if !first.update(cx, |p, cx| p.should_close(window, cx)) {
@@ -316,11 +326,40 @@ impl AppWindow {
             }
             if self.projects.len() == 1 {
                 // The window closes with it.
+                self.remember_closed(cx);
                 return true;
             }
             self.remove_at(0, window, cx);
         }
+        self.remember_closed(cx);
         true
+    }
+
+    /// The window as File ▸ Open Recent would bring it back.
+    fn snapshot(&self, cx: &gpui_kit::App) -> RecentWindow {
+        RecentWindow {
+            id: Uuid::new_v4(),
+            name: self.name.clone(),
+            bounds: self.bounds(),
+            projects: self
+                .projects
+                .iter()
+                .map(|p| p.read(cx).window_state(cx))
+                .collect(),
+            active: self.active,
+            closed_at: anveg_core::time::now_millis(),
+        }
+    }
+
+    /// The window is closing: keep it in File ▸ Open Recent (when it had
+    /// several projects; not while quitting, which keeps it in
+    /// `state.json`).
+    fn remember_closed(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.close_snapshot.take() else {
+            return;
+        };
+        let model = self.model.clone();
+        cx.defer(move |cx| model.update(cx, |m, cx| m.window_closed_for_good(snapshot, cx)));
     }
 
     // -----------------------------------------------------------------
