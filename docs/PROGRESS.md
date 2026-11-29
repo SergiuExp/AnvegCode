@@ -1600,3 +1600,15 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] File ▸ Open Recent ▸ Clear Menu empties both lists; × on the welcome window removes one window.
 - [ ] A window with a single project isn't listed (the project is, as before).
 
+## Commit message: the long first line note is now an optional tip (owner's request, 2026-11-29)
+
+- Before, a red line under the commit message said "The first line is N characters; 72 or fewer reads best." whenever the first line was over 72 characters. It looked like an error, though it never stopped a commit.
+- Now it is **off by default**. **Settings ▸ Git ▸ Tip for long first lines** turns it on. It is then a grey tip: "Tip: GitHub shortens first lines over 72 characters (this one has N)."
+- The limit and wording are in `anveg_core::commit_messages` (`SUBJECT_LIMIT`, `subject_hint`).
+
+**Verified (sandbox):** with the setting on, typing an 81-character first line showed the grey tip under the message. With a settings file that doesn't mention it (the default), no note appeared. Tests: `subject_hint_only_past_the_limit`, and the settings round trip checks the default is off.
+
+**Manual checks (Mac)**
+- [ ] A long first line shows no note at all by default.
+- [ ] Settings ▸ Git ▸ Tip for long first lines on: the grey tip appears past 72 characters and goes away at 72 or fewer. Off again: gone.
+

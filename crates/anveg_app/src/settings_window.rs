@@ -565,6 +565,17 @@ impl Render for SettingsWindow {
                         },
                         cx,
                     ))
+                    .child(self.row(
+                        "Tip for long first lines",
+                        Some("A grey note under the commit message when its first line is over 72 characters, which GitHub shortens with “…”. It never stops a commit."),
+                        self.switch(
+                            "s-subject-hint",
+                            s.commit_subject_hint,
+                            |s, v| s.commit_subject_hint = v,
+                            cx,
+                        ),
+                        cx,
+                    ))
                     .child(section("Status and resources"))
                     .when(!hooks_on, |el| {
                         el.child(

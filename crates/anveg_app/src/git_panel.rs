@@ -1560,7 +1560,12 @@ impl GitPanel {
     fn render_commit_box(&mut self, status: &Status, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::of(cx);
         let text = self.message.read(cx).value().to_string();
-        let summary_len = anveg_core::commit_messages::summary_line(&text).chars().count();
+        let subject_hint = model(cx)
+            .read(cx)
+            .settings
+            .commit_subject_hint
+            .then(|| anveg_core::commit_messages::subject_hint(&text))
+            .flatten();
         let recent: Vec<String> = self
             .draft_repo
             .as_deref()
@@ -1578,13 +1583,9 @@ impl GitPanel {
             .border_b_1()
             .border_color(c.border)
             .child(Textarea::new(&self.message))
-            .when(summary_len > 72, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(c.destructive)
-                        .child(format!("The first line is {summary_len} characters; 72 or fewer reads best.")),
-                )
+            // A quiet tip, not an error: nothing stops a long first line.
+            .when_some(subject_hint, |el, hint| {
+                el.child(div().text_xs().text_color(c.muted_foreground).child(hint))
             })
             .child(
                 div()

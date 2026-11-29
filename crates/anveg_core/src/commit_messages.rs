@@ -94,9 +94,34 @@ pub fn summary_line(message: &str) -> &str {
     message.lines().next().unwrap_or("").trim()
 }
 
+/// GitHub shows a commit's first line in full up to this many characters,
+/// and shortens longer ones with "…" (moving the rest to the description).
+pub const SUBJECT_LIMIT: usize = 72;
+
+/// The tip under the message when its first line is longer than
+/// [`SUBJECT_LIMIT`] (Settings ▸ Git turns it on).
+pub fn subject_hint(message: &str) -> Option<String> {
+    let len = summary_line(message).chars().count();
+    (len > SUBJECT_LIMIT).then(|| {
+        format!("Tip: GitHub shortens first lines over {SUBJECT_LIMIT} characters (this one has {len}).")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subject_hint_only_past_the_limit() {
+        let at_limit = "a".repeat(SUBJECT_LIMIT);
+        assert_eq!(subject_hint(&at_limit), None);
+        assert_eq!(subject_hint(&format!("{at_limit}\n\n{}", "b".repeat(200))), None);
+        assert_eq!(
+            subject_hint(&format!("{at_limit}é")).as_deref(),
+            Some("Tip: GitHub shortens first lines over 72 characters (this one has 73).")
+        );
+        assert_eq!(subject_hint(""), None);
+    }
 
     #[test]
     fn drafts_and_recent_messages() -> Result<()> {

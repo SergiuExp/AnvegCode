@@ -86,6 +86,9 @@ pub struct Settings {
     /// Which plan limit the session bar's usage meter shows (chosen in its
     /// panel).
     pub plan_meter: PlanMeter,
+    /// A quiet tip under the commit message when its first line is longer
+    /// than GitHub shows in full. Off by default.
+    pub commit_subject_hint: bool,
 }
 
 /// Which plan limit the usage meter on the session bar shows.
@@ -195,6 +198,7 @@ impl Default for Settings {
             changes_tree: true,
             github_client_id: None,
             plan_meter: PlanMeter::default(),
+            commit_subject_hint: false,
         }
     }
 }
@@ -741,6 +745,7 @@ mod tests {
         assert!(!loaded.confirm_on_close);
         assert_eq!(loaded.terminal, TerminalPrefs::default());
         assert_eq!(loaded.plan_meter, PlanMeter::Fuller);
+        assert!(!loaded.commit_subject_hint);
         Ok(())
     }
 
