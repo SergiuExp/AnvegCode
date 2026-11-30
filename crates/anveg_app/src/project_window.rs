@@ -248,6 +248,10 @@ pub struct ProjectWindow {
     pub github_panel: Option<Entity<GitHubPanel>>,
     pub git_store: Entity<GitStore>,
     pub quick_open: Option<Entity<crate::files_panel::QuickOpen>>,
+    /// Find in Files: kept while the project is open, shown while
+    /// `find_open`.
+    pub find: Option<Entity<crate::find_view::FindView>>,
+    pub find_open: bool,
     pub file_index: Option<crate::files_panel::FileIndex>,
     /// Notes: the panel (created when first opened), and its layout.
     pub notes_panel: Option<Entity<crate::notes_panel::NotesPanel>>,
@@ -476,6 +480,8 @@ impl ProjectWindow {
             github_panel: None,
             git_store,
             quick_open: None,
+            find: None,
+            find_open: false,
             file_index: None,
             notes_panel: None,
             notes_open: false,

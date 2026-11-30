@@ -15,6 +15,7 @@ mod docs;
 mod editor_view;
 mod file_icons;
 mod files_panel;
+mod find_view;
 mod git_panel;
 mod github;
 mod logs_panel;

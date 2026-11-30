@@ -177,6 +177,8 @@ pub fn install(cx: &App) {
             MenuItem::action("Select All", gpui_cn::terminal::actions::SelectAll),
             MenuItem::separator(),
             MenuItem::action("Find", FocusFilter),
+            MenuItem::action("Find in Files…", FindInFiles),
+            MenuItem::action("Find File Name…", FindFileName),
             MenuItem::action("Go to Line…", GoToLine),
             MenuItem::action("Format Document", FormatDocument),
             MenuItem::action("Ask Claude About Selection", AskClaudeAboutSelection),

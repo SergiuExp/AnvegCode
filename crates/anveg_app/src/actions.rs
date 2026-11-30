@@ -45,6 +45,8 @@ actions!(
         OpenSession9,
         // Phase 4
         QuickOpen,
+        FindInFiles,
+        FindFileName,
         SaveFile,
         SaveAll,
         GoToLine,
@@ -137,6 +139,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-8", OpenSession8, None),
         KeyBinding::new("cmd-9", OpenSession9, None),
         KeyBinding::new("cmd-p", QuickOpen, None),
+        KeyBinding::new("cmd-shift-f", FindInFiles, None),
+        KeyBinding::new("cmd-shift-o", FindFileName, None),
         KeyBinding::new("cmd-alt-n", ToggleNotes, None),
         KeyBinding::new("cmd-alt-l", ToggleLogs, None),
         KeyBinding::new("cmd-alt-s", SaveAll, None),

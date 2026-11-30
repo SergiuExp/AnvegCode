@@ -17,6 +17,7 @@ use anveg_core::notes::SendKind;
 
 use crate::notes_panel::{NotesEvent, NotesPanel};
 use crate::files_panel::{FileIndex, FilesPanel, QuickOpen, QuickOpenEvent, build_index};
+use crate::find_view::{FindEvent, FindView};
 use crate::git_panel::{GitPanel, Uncommitted};
 use crate::github::GitHubPanel;
 use crate::project_window::{DialogKind, ProjectWindow, Tab, TermSlot};
@@ -338,6 +339,52 @@ impl ProjectWindow {
                 });
             })
             .detach();
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------
+    // Find in Files (⇧⌘F) and Find File Name (⇧⌘O)
+    // -----------------------------------------------------------------
+
+    /// Show the Find popup on a tab (made once, then kept with its query
+    /// and results).
+    pub fn show_find(&mut self, mode: anveg_core::search::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_open.is_some() {
+            self.close_quick_open(window, cx);
+        }
+        let roots = self.roots(cx);
+        let view = match &self.find {
+            Some(view) => {
+                view.update(cx, |v, cx| v.reopen(roots, mode, window, cx));
+                view.clone()
+            }
+            None => {
+                let view = cx.new(|cx| FindView::new(roots, mode, window, cx));
+                let sub = cx.subscribe_in(&view, window, |this, _, event: &FindEvent, window, cx| {
+                    let open = match event {
+                        FindEvent::Open { path, line, column } => Some((path.clone(), *line, *column)),
+                        FindEvent::Dismiss => None,
+                    };
+                    this.close_find(window, cx);
+                    if let Some((path, line, column)) = open {
+                        this.open_file(path, line, column, window, cx);
+                    }
+                });
+                self.push_long_subscription(sub);
+                self.find = Some(view.clone());
+                view
+            }
+        };
+        self.find_open = true;
+        let handle = view.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.find_open) {
+            self.show_current(window, cx);
         }
         cx.notify();
     }

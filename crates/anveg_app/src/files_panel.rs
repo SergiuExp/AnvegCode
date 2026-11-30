@@ -947,11 +947,16 @@ impl FilesPanel {
                         .ghost()
                         .size(ButtonSize::Sm)
                         .icon(Icon::from(IconName::Search))
-                        .label("Go to File… ⌘P")
-                        .tooltip("Open a file by typing part of its name")
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::QuickOpen), cx)),
+                        .label("Go to File…")
+                        .tooltip("Open a file by typing part of its name (⌘P)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dispatch(Box::new(crate::actions::QuickOpen), window, cx)
+                        })),
                 ),
             )
+            .child(tool("files-find", IconName::TextSearch, "Find in Files… (⇧⌘F)").on_click(cx.listener(
+                |this, _, window, cx| this.dispatch(Box::new(crate::actions::FindInFiles), window, cx),
+            )))
             .child(tool("files-new-file", IconName::FilePlus, "New File…").on_click(cx.listener(
                 |this, _, _, cx| {
                     if let Some(dir) = this.target_dir() {
@@ -992,6 +997,16 @@ impl FilesPanel {
                     }
                 },
             )))
+    }
+}
+
+impl FilesPanel {
+    /// Ask the project window for an action. It goes from the focused
+    /// element up, so the panel takes focus first: with nothing focused
+    /// (a click right after the window opened) it would reach no one.
+    fn dispatch(&mut self, action: Box<dyn gpui_kit::Action>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        window.dispatch_action(action, cx);
     }
 }
 

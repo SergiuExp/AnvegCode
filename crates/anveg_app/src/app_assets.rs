@@ -56,6 +56,12 @@ gpui_kit::assets::icon_assets!(
         Code,
         // Recent windows (File ▸ Open Recent, the welcome window).
         AppWindowMac,
+        // Find in Files.
+        TextSearch,
+        FileSearch,
+        WholeWord,
+        Regex,
+        Funnel,
     ]
 );
 

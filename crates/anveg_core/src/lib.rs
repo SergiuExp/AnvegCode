@@ -25,6 +25,7 @@ pub mod paths;
 pub mod procinfo;
 pub mod process;
 pub mod recent_windows;
+pub mod search;
 pub mod session_index;
 pub mod side_diff;
 pub mod status;

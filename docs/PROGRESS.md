@@ -1612,3 +1612,44 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] A long first line shows no note at all by default.
 - [ ] Settings ▸ Git ▸ Tip for long first lines on: the grey tip appears past 72 characters and goes away at 72 or fewer. Off again: gone.
 
+## Find in Files and Find File Name (owner's request, 2026-11-30)
+
+- **A popup over the project**, opened with ⇧⌘F (Edit ▸ Find in Files…), ⇧⌘O (Edit ▸ Find File Name…), or the new Find in Files button in the Files toolbar. It has two tabs, picked by clicking or with ⌘1/⌘2 while the popup is open:
+  - **In Files** (the default): the text inside files. Results are grouped by file: a row with the file's icon, name, folder and number of matches, then one row per matching line, with its line number and the matches highlighted. Long lines are cut around the match, and indentation is dropped.
+  - **File Names**: files whose name matches. A query with `/` matches the path from the project folder instead (`net/api`).
+- **Options**, as buttons in the query field: Match Case, Whole Words, Regular Expression, and an eye that includes files `.gitignore` (and the other ignore files) leave out, such as `.env` or build output. `.git` is always skipped.
+- **File mask** field: `*.rs, *.toml` searches only those, and `!*.lock` leaves some out. A pattern with `/` matches the path (`src/**/*.ts`), others the file name. An invalid mask or regular expression is explained in place of the count.
+- **Searching:**
+  - It starts 200 ms after typing stops, on several threads, in every folder of the project (extra folders too, labelled with their folder's name).
+  - Results appear while it runs, kept in path order, with "Searching… 12 matches in 4 files" and then the final count.
+  - A new query cancels the running search.
+  - It skips binary files and files over 4 MB, lists at most 200 lines per file ("200+"), and stops at 2,000 matches, saying so.
+- **Opening a result:** ↑↓ (and Page Up/Down) move, Enter or a click opens the file. A line opens the editor at that line and column; a file row opens it at its first match. The popup then closes.
+- **Kept between uses:** Esc or a click outside closes it. Opening it again shows the same tab, query (selected, so typing replaces it), options and mask, and searches again so the list is current.
+- **Engine:** `anveg_core::search`, built on the `ignore` walker the Files tab already uses, `regex` and `globset`. Both are already in the dependency tree through `ignore`, under MIT/Apache and MIT/Unlicense, which the allow-list already covers; they are now direct dependencies, pinned.
+- **Fixes found along the way:**
+  - The Files toolbar's Go to File button did nothing when nothing in the window had focus (right after launch). The panel now takes focus before asking for the action, and the new Find button works the same way.
+  - Its label is now "Go to File…", with ⌘P in the tooltip, so it fits next to the new button.
+  - ⌘1/⌘2 inside the popup pick its tabs instead of opening sessions 1 and 2. In GPUI a binding without a context outranks context-specific ones, so the popup handles those two actions itself.
+  - The backdrop stops the pointer from reaching the editor behind it.
+
+**Verified (sandbox):** dark and light themes, on the test project.
+- "fn" listed big.rs with "200+" and 204 matches in 3 files, each match highlighted.
+- "f12" with ↓ and Enter opened big.rs at Ln 89, Col 4.
+- File Names "env" found nothing until the eye was on, then `.env`; Enter opened it.
+- ⌘2 switched to File Names.
+- The mask `*.rs, !big.rs` left only lib.rs (39 matches).
+- Reopening with ⇧⌘F showed the last query selected, with the same options.
+- Tests: `finds_text_in_files`, `finds_file_names`, `masks_and_bad_queries` and `long_lines_are_cut_around_the_match` (core); `counts_read_well` (app).
+- Seen here and not fixed: after opening a file from this popup, or from ⌘P, typed text didn't reach the editor until it was clicked (the same before this change; the Linux test display may be the cause).
+
+**Manual checks (Mac)**
+- [ ] ⇧⌘F in a real project: results appear while it searches, and a large repository stays responsive.
+- [ ] Enter on a line opens the editor at that line, and you can type there straight away.
+- [ ] ⇧⌘O finds a file by part of its name; with the eye on it finds `.env`.
+- [ ] Match Case, Whole Words and Regular Expression each change the results; a broken regular expression shows its error.
+- [ ] A file mask narrows the search; `!` leaves files out.
+- [ ] Esc, then ⇧⌘F again: the same query and results come back.
+- [ ] ⌘1/⌘2 switch the popup's tabs; with the popup closed they still open sessions 1 and 2.
+- [ ] A project with an extra folder: matches there are labelled with its folder's name.
+

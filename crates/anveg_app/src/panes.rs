@@ -612,6 +612,7 @@ impl Render for ProjectWindow {
         let sidebar_tabs = self.render_sidebar_tabs(cx);
         let sidebar = self.render_sidebar_body(window, cx);
         let quick_open = self.quick_open.clone();
+        let find = self.find.clone().filter(|_| self.find_open);
         let tabs = self.render_tab_strip(cx);
         let banner = self.render_banner(cx);
         let right = self.render_right(cx);
@@ -677,6 +678,12 @@ impl Render for ProjectWindow {
                 this.begin_project_settings(window, cx)
             }))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.quick_open(window, cx)))
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| {
+                this.show_find(anveg_core::search::Mode::Contents, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindFileName, window, cx| {
+                this.show_find(anveg_core::search::Mode::Names, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleNotes, window, cx| this.toggle_notes(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleLogs, window, cx| {
                 this.logs.update(cx, |l, cx| l.toggle(window, cx));
@@ -821,6 +828,32 @@ impl Render for ProjectWindow {
                         .on_mouse_down(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.close_quick_open(window, cx)),
+                        )
+                        .child(
+                            div()
+                                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(view),
+                        ),
+                )
+            })
+            .when_some(find, |el, view| {
+                el.child(
+                    div()
+                        .id("find-backdrop")
+                        .absolute()
+                        .inset_0()
+                        // Nothing behind it reacts to the pointer (the
+                        // editor's hover popups).
+                        .occlude()
+                        .flex()
+                        .justify_center()
+                        .pt(px(48.))
+                        .bg(gpui_kit::hsla(0., 0., 0., 0.12))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.close_find(window, cx)),
                         )
                         .child(
                             div()
