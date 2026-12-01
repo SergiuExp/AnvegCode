@@ -57,7 +57,7 @@ pub fn open_project(
             if let Some(p) = p.take() {
                 host.update(cx, |h, cx| h.add_project(p, true, window, cx));
             }
-            window.activate_window();
+            crate::platform::bring_to_front(window);
         });
     }
     if let Some(p) = p {
@@ -100,8 +100,10 @@ pub fn show_project(project_id: Uuid, cx: &mut App) -> bool {
     };
     handle
         .update(cx, |_, window, cx| {
-            window.activate_window();
             host.update(cx, |h, cx| h.activate_project(project_id, window, cx));
+            // After the tab: the app comes forward with this window, into
+            // its Space when it is in full screen.
+            crate::platform::bring_to_front(window);
         })
         .is_ok()
 }

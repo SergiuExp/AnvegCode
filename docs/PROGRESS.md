@@ -1653,3 +1653,28 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] ⌘1/⌘2 switch the popup's tabs; with the popup closed they still open sessions 1 and 2.
 - [ ] A project with an extra folder: matches there are labelled with its folder's name.
 
+## Fix: choosing a project from the Dock menu while windows are in full screen (owner's report, 2026-12-01)
+
+**Problem.** With the app's windows in full screen, choosing a project from the Dock icon's menu did nothing visible. It should have gone to that project.
+
+**Cause (from the code; full screen and the Dock can only be tried on a Mac).**
+- Choosing a Dock menu item doesn't activate the app; that's up to the app.
+- The app only asked GPUI to bring the project's window forward. GPUI does that a moment later, by ordering the window front, without activating the app.
+- A window in full screen sits in a Space of its own, and macOS switches to that Space only when the app is activated with that window key. So the tab may have switched inside the full-screen window, but macOS stayed where it was.
+- A notification click already activated the app, which is why that path worked.
+
+**Fix.** New `platform::bring_to_front(window)`:
+- It makes the window key, bringing it back from the Dock if minimized, then activates the app (`activateIgnoringOtherApps`), right away on the main thread.
+- It's used everywhere a project is brought forward: the Dock menu, the Window menu, File ▸ Open Recent (a project already open, or a new tab in the front window), the welcome window, and a notification click.
+- The tab is switched first, so the window comes up already showing the chosen project.
+- Other systems keep GPUI's `activate_window`.
+
+**Verified here:** the macOS build type-checks (`scripts/check-macos.sh`); the other gates pass. Behaviour on macOS is not verified: the checks below are the test.
+
+**Manual checks (Mac)**
+- [ ] Two windows, both full screen (each in its own Space). From the first, show the Dock and choose a project in the second window: macOS switches to the second window's Space, showing that project's tab.
+- [ ] Same, choosing another tab of the window you're in: the tab switches.
+- [ ] From another app (or the desktop), choose a project from the Dock menu: the app comes forward in that window's Space.
+- [ ] A minimized (windowed) project window: choosing it from the Dock menu brings it back.
+- [ ] Window menu ▸ a project, File ▸ Open Recent ▸ an open project, and a notification click: the same.
+

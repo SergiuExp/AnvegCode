@@ -52,6 +52,16 @@ pub fn mark_project_window(window: &gpui_kit::Window) {
     imp::mark_project_window(window, crate::windows::TABBING_ID);
 }
 
+/// Bring an app window forward and the app with it. Choosing a project
+/// from the Dock menu (or the Window menu, or a notification) doesn't
+/// activate the app by itself, and a window in full screen sits in a Space
+/// of its own, which macOS switches to only when the app is activated with
+/// that window key. GPUI's `activate_window` only orders the window front
+/// (later, on its executor), so from the Dock nothing seemed to happen.
+pub fn bring_to_front(window: &mut gpui_kit::Window) {
+    imp::bring_to_front(window);
+}
+
 /// Post a notification. Clicking it focuses the project's window and
 /// selects the session.
 pub fn notify(title: &str, body: &str, project_id: Uuid, session_id: &str) {
@@ -199,27 +209,54 @@ mod imp {
         center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
     }
 
+    /// The `NSWindow` behind a GPUI window.
+    fn ns_window(window: &gpui_kit::Window) -> Option<Retained<AnyObject>> {
+        use raw_window_handle::RawWindowHandle;
+        let handle = raw_window_handle::HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+        // SAFETY: the window's live content view; `window` returns its
+        // NSWindow (or nil, checked), retained for the caller.
+        unsafe {
+            let view = view.as_ref()?;
+            let window: Option<Retained<AnyObject>> = msg_send![view, window];
+            window
+        }
+    }
+
+    /// Make the window key (bringing it out of the Dock if minimized),
+    /// then activate the app, which takes macOS to that window's Space.
+    pub fn bring_to_front(window: &mut gpui_kit::Window) {
+        if MainThreadMarker::new().is_none() {
+            window.activate_window();
+            return;
+        }
+        let Some(ns_window) = ns_window(window) else {
+            window.activate_window();
+            return;
+        };
+        // SAFETY: plain AppKit messages on the main thread to a live
+        // window and the shared application.
+        unsafe {
+            let () = msg_send![&*ns_window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+            let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+            if let Some(app) = app.as_ref() {
+                let () = msg_send![app, activateIgnoringOtherApps: objc2::runtime::Bool::YES];
+            }
+        }
+    }
+
     /// Give the window the project tabbing identifier (how the code here
     /// knows app windows) and disallow macOS window tabs for it.
     pub fn mark_project_window(window: &gpui_kit::Window, project_tabbing_id: &str) {
-        use raw_window_handle::RawWindowHandle;
-        let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        let Some(window) = ns_window(window) else {
             return;
         };
-        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-            return;
-        };
-        let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
-        // SAFETY: the window's live content view; plain AppKit messages,
-        // each result checked before use.
+        let window = &*window;
+        // SAFETY: plain AppKit messages to a live window.
         unsafe {
-            let Some(view) = view.as_ref() else {
-                return;
-            };
-            let window: *mut AnyObject = msg_send![view, window];
-            let Some(window) = window.as_ref() else {
-                return;
-            };
             let id = NSString::from_str(project_tabbing_id);
             let () = msg_send![window, setTabbingIdentifier: &*id];
             // NSWindowTabbingModeDisallowed.
@@ -366,6 +403,10 @@ mod imp {
     pub fn keep_out_of_window_list(_project_tabbing_id: &str) {}
 
     pub fn mark_project_window(_window: &gpui_kit::Window, _project_tabbing_id: &str) {}
+
+    pub fn bring_to_front(window: &mut gpui_kit::Window) {
+        window.activate_window();
+    }
 
     pub fn notify(title: &str, body: &str, _identifier: &str) {
         tracing::info!(title, body, "notification");

@@ -2401,7 +2401,7 @@ impl ProjectWindow {
 
     /// Select a session from a notification click.
     pub fn reveal_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        window.activate_window();
+        crate::platform::bring_to_front(window);
         if self.session(id).is_some() || self.running.contains_key(id) {
             self.click_session(id, window, cx);
         }
