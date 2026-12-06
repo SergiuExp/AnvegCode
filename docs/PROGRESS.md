@@ -1724,3 +1724,23 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] A project never closed this way: "Open in This Window" / "Open in New Window".
 - [ ] Esc on the question goes back; Esc on the list closes it.
 
+
+## UI polish, round 1
+
+The first round from a UI/UX review of every screen: small fixes that change no layout. Larger changes are proposed separately and wait for a decision.
+
+- **Git panel:**
+  - The Changes / Branches / History / Stash / Activity row is one line a size below the sidebar tabs, not wrapped onto two. At the default 300 px sidebar all five fit; narrower, the row scrolls sideways.
+  - With nothing checked, the button reads "Commit" (disabled), not "Commit 0 Files".
+  - A clean tree says "Nothing to commit" and "The working tree is clean…", without the repository's full path.
+- **Times read as words:** "5 min ago", "3 hr ago", "yesterday", "4 days ago", "3 wk ago", "5 mo ago" (was "3 h ago", "2 d ago"). Used in the session list, git history, branches, stashes, notes and activity.
+- **Session tooltip:** a running session without a hook status yet says "Status: Running", matching its row (it said "Not running").
+- **Project tabs row:** a little space between the switcher's chevron and the window's name, so they don't read as one word ("⌄Backend").
+- **Welcome window:** recent projects' folders use `~` for the home folder.
+
+**Verified (sandbox):** dark theme. All five Git views fit on one line at 300 px; a clean repo shows the new wording and a plain disabled "Commit"; the session list says "8 days ago". Test `relative_times` covers the new wording.
+
+**Manual checks (Mac)**
+- [ ] Git tab at the default sidebar width: the five views are on one line.
+- [ ] Session list and Git history show "yesterday", "3 days ago" and so on.
+- [ ] Welcome window lists folders as `~/…`.

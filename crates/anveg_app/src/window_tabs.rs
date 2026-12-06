@@ -235,6 +235,7 @@ impl AppWindow {
                     .self_center()
                     .flex()
                     .items_center()
+                    .pl_1()
                     .child(
                         div()
                             .max_w(px(200.))

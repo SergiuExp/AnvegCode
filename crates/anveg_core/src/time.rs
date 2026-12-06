@@ -73,15 +73,21 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// "just now", "5 min ago", "3 h ago", "2 d ago", "4 wk ago".
+/// "just now", "5 min ago", "1 hr ago", "yesterday", "4 days ago",
+/// "3 wk ago", "5 mo ago": short, but words rather than single letters.
 pub fn relative(then_millis: i64, now: i64) -> String {
     let secs = ((now - then_millis) / 1000).max(0);
+    let plural = |n: i64, one: &str, many: &str| {
+        if n == 1 { format!("1 {one} ago") } else { format!("{n} {many} ago") }
+    };
     match secs {
         0..=59 => "just now".to_owned(),
         60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h ago", secs / 3600),
-        86_400..=1_209_599 => format!("{} d ago", secs / 86_400),
-        _ => format!("{} wk ago", secs / 604_800),
+        3600..=86_399 => format!("{} hr ago", secs / 3600),
+        86_400..=172_799 => "yesterday".to_owned(),
+        172_800..=1_209_599 => plural(secs / 86_400, "day", "days"),
+        1_209_600..=5_183_999 => format!("{} wk ago", secs / 604_800),
+        _ => format!("{} mo ago", secs / 2_592_000),
     }
 }
 
@@ -197,9 +203,11 @@ mod tests {
         let now = 10_000_000_000;
         assert_eq!(relative(now - 5_000, now), "just now");
         assert_eq!(relative(now - 5 * 60_000, now), "5 min ago");
-        assert_eq!(relative(now - 3 * 3_600_000, now), "3 h ago");
-        assert_eq!(relative(now - 2 * 86_400_000, now), "2 d ago");
+        assert_eq!(relative(now - 3 * 3_600_000, now), "3 hr ago");
+        assert_eq!(relative(now - 30 * 3_600_000, now), "yesterday");
+        assert_eq!(relative(now - 2 * 86_400_000, now), "2 days ago");
         assert_eq!(relative(now - 21 * 86_400_000, now), "3 wk ago");
+        assert_eq!(relative(now - 90 * 86_400_000, now), "3 mo ago");
         assert_eq!(relative(now + 5_000, now), "just now");
     }
 

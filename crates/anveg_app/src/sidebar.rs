@@ -276,7 +276,14 @@ impl ProjectWindow {
                         let mut tip = vec![
                             s.display_name.clone(),
                             format!("Session: {}", s.id),
-                            format!("Status: {}", status_label(status)),
+                            // A running session without a hook status yet.
+                            format!(
+                                "Status: {}",
+                                match status {
+                                    None | Some(anveg_core::status::SessionStatus::Stopped) if running => "Running",
+                                    _ => status_label(status),
+                                }
+                            ),
                         ];
                         let limit = self.limit_label(&s.id, cx);
                         if let Some(label) = &limit {

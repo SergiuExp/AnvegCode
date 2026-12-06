@@ -1537,7 +1537,13 @@ impl GitPanel {
     }
 
     fn render_views(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = div().flex().flex_wrap().gap_0p5().px_1().py_0p5();
+        // One line, a size below the sidebar's tabs: a second level.
+        let mut row = div()
+            .id("git-views")
+            .flex()
+            .px_0p5()
+            .py_0p5()
+            .overflow_x_scroll();
         for (view, label) in [
             (View::Changes, "Changes"),
             (View::Branches, "Branches"),
@@ -1548,7 +1554,8 @@ impl GitPanel {
             row = row.child(
                 Button::new(SharedString::from(format!("gv-{label}")))
                     .ghost()
-                    .size(ButtonSize::Sm)
+                    .size(ButtonSize::Xs)
+                    .flex_shrink_0()
                     .label(label)
                     .toggled(self.view == view).selected(self.view == view)
                     .on_click(cx.listener(move |this, _, window, cx| this.show_view(view, window, cx))),
@@ -1643,6 +1650,7 @@ impl GitPanel {
                 let label = match (self.amend, n) {
                     (true, 0) => "Amend".to_owned(),
                     (true, _) => format!("Amend with {files}"),
+                    (false, 0) => "Commit".to_owned(),
                     (false, _) => format!("Commit {files}"),
                 };
                 let nothing = busy || (n == 0 && !self.amend);
@@ -1792,12 +1800,11 @@ impl GitPanel {
                     .gap_1()
                     .text_sm()
                     .text_color(c.muted_foreground)
-                    .child("No changes.")
-                    .child(div().text_xs().child(format!(
-                        "Git sees nothing new or modified in {}. New files appear here under Untracked; \
-                         files that .gitignore ignores never do (see below).",
-                        repo.root.display()
-                    ))),
+                    .child(div().text_color(c.foreground).child("Nothing to commit"))
+                    .child(div().text_xs().child(
+                        "The working tree is clean. New files show up here under Untracked; \
+                         files that .gitignore ignores don't (see below).",
+                    )),
             );
         }
         let ignored = self.render_ignored(&repo.root, cx);

@@ -106,7 +106,7 @@ impl Render for Welcome {
                 (
                     p.id,
                     p.name.clone(),
-                    p.main_folder.display().to_string(),
+                    crate::ui::tilde(&p.main_folder),
                     p.folder_exists(),
                 )
             })
