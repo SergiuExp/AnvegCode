@@ -1,8 +1,14 @@
-//! The bar above a Claude session: model, effort, how full the context is
-//! next to Compact, Stop, Rewind, Clear, a menu of less used commands, the
-//! user's own buttons, and at the end the plan's usage (5-hour and weekly
-//! limits, from Claude Code's status line), which opens a panel with both. Every button types a slash command (or the
-//! button's text) into the session and presses Enter, as if typed.
+//! The bar above a Claude session, in three groups:
+//! - the session: model · effort, how full the context is (with Compact
+//!   beside it once it is filling up), and Stop;
+//! - the user's own buttons, then a ⋯ menu with Compact, Rewind, Clear,
+//!   less used commands, the buttons that don't fit, and Edit Session
+//!   Buttons…;
+//! - the plan's usage (5-hour and weekly limits, from Claude Code's status
+//!   line), which opens a panel with both.
+//!
+//! Every button types a slash command (or the button's text) into the
+//! session and presses Enter, as if typed.
 //!
 //! What is usable follows the session's status: everything while Claude
 //! waits for the next prompt; only Stop, /btw and buttons marked “Usable
@@ -204,26 +210,96 @@ impl ProjectWindow {
         self.show_prompt(prompt, window, cx);
     }
 
-    /// The “⋯” menu's rows, built as it opens so their state is current.
-    fn more_menu(&self, id: &str, this: &gpui_kit::Entity<ProjectWindow>) -> Vec<MenuEntry> {
-        let ready = self.ready(id);
-        let mut entries: Vec<MenuEntry> = MORE
+    /// The user's buttons with text, in order.
+    fn toolbar_buttons(cx: &App) -> Vec<SessionButton> {
+        model(cx)
+            .read(cx)
+            .settings
+            .session_buttons
             .iter()
-            .map(|&(command, label)| {
-                let this = this.downgrade();
-                let id = id.to_owned();
-                MenuEntry::Item(
-                    CnMenuItem::new(command, format!("{label}   {command}"))
-                        .disabled(ready != Ready::Idle)
-                        .on_select(move |window, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.send_and_focus(&id, command, window, cx)
-                            });
-                        }),
-                )
-            })
-            .collect();
+            .filter(|b| !b.text.trim().is_empty())
+            .cloned()
+            .collect()
+    }
+
+    /// Whether Compact sits on the bar: once the context is filling up.
+    fn compact_shown(&self, id: &str) -> bool {
+        self.session_context(id).is_some_and(|u| u.percent >= CONTEXT_WARN)
+    }
+
+    /// How many of the user's buttons fit on the bar of pane `split`, by
+    /// its width at the last paint; the rest go in the ⋯ menu. All of
+    /// them before the first paint.
+    fn buttons_shown(&self, id: &str, split: bool, buttons: &[SessionButton]) -> usize {
+        let width = self.toolbar_widths[usize::from(split)].get();
+        if width <= 0. {
+            return buttons.len();
+        }
+        let text = |s: &str| s.chars().count() as f32 * 7.2;
+        let model = self.session_model(id).unwrap_or_default();
+        // Everything else on the bar: model and effort, the context meter,
+        // Compact, Stop, ⋯, the separators, the usage meter and padding.
+        let fixed = text(&model).max(text("Model")) + 24.
+            + 70.
+            + 92.
+            + if self.compact_shown(id) { 92. } else { 0. }
+            + 28.
+            + 28.
+            + 3. * 12.
+            + 112.
+            + 16.;
+        let mut left = width - fixed;
+        let mut shown = 0;
+        for b in buttons {
+            let need = text(&button_label(b)) + 44.;
+            if need > left {
+                break;
+            }
+            left -= need;
+            shown += 1;
+        }
+        shown
+    }
+
+    /// The “⋯” menu's rows, built as it opens so their state is current.
+    fn more_menu(&self, id: &str, split: bool, this: &gpui_kit::Entity<ProjectWindow>, cx: &App) -> Vec<MenuEntry> {
+        let ready = self.ready(id);
+        let idle = ready == Ready::Idle;
+        let send = |key: &str, label: String, command: String, enabled: bool| {
+            let this = this.downgrade();
+            let id = id.to_owned();
+            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label).disabled(!enabled).on_select(
+                move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.send_and_focus(&id, &command, window, cx));
+                },
+            ))
+        };
+        let mut entries = vec![
+            send("compact", "Compact   /compact".into(), "/compact".into(), idle),
+            send("rewind", "Rewind   /rewind".into(), "/rewind".into(), idle),
+        ];
+        let (weak, id_clear) = (this.downgrade(), id.to_owned());
+        entries.push(MenuEntry::Item(
+            CnMenuItem::new("clear", "Clear Conversation…   /clear")
+                .disabled(!idle)
+                .on_select(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.ask_clear(&id_clear, window, cx));
+                }),
+        ));
+        // The user's buttons that don't fit on the bar.
+        let buttons = Self::toolbar_buttons(cx);
+        let shown = self.buttons_shown(id, split, &buttons);
+        if shown < buttons.len() {
+            entries.push(MenuEntry::Separator);
+            for b in &buttons[shown..] {
+                let usable = idle || (ready == Ready::Working && b.while_working);
+                entries.push(send(&format!("btn-{}", b.id), button_label(b), b.text.clone(), usable));
+            }
+        }
         entries.push(MenuEntry::Separator);
+        entries.extend(MORE.iter().map(|&(command, label)| {
+            send(command, format!("{label}   {command}"), command.to_owned(), idle)
+        }));
         let (weak, id2) = (this.downgrade(), id.to_owned());
         entries.push(MenuEntry::Item(
             CnMenuItem::new("btw", "Side Question…   /btw")
@@ -268,16 +344,17 @@ impl ProjectWindow {
         let key = |name: &str| SharedString::from(format!("st-{pane}-{name}"));
         let small = |name: &str| Button::new(key(name)).ghost().size(ButtonSize::Sm);
 
-
         let model_label = self.session_model(id).unwrap_or_else(|| "Model".into());
-        let effort_label = line
-            .as_ref()
-            .and_then(|l| l.effort.clone())
-            .map(|e| format!("Effort: {e}"))
-            .unwrap_or_else(|| "Effort".into());
+        let effort = line.as_ref().and_then(|l| l.effort.clone());
+        let effort_tip = match &effort {
+            Some(e) => format!("Effort: {e}. Choose how hard Claude thinks (/effort)"),
+            None => "Choose how hard Claude thinks (/effort)".to_owned(),
+        };
 
+        // The session: model · effort, context, Stop.
         let mut row = div()
             .id(key("bar"))
+            .relative()
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -289,32 +366,31 @@ impl ProjectWindow {
             .overflow_x_hidden()
             .child(
                 small("model")
-                    .icon(Icon::from(IconName::Cpu))
                     .label(model_label)
                     .tooltip("Choose the model (/model)")
                     .disabled(!idle)
                     .on_click(send_listener(id, "/model", cx)),
             )
+            .child(div().text_xs().text_color(c.muted_foreground).child("·"))
             .child(
                 small("effort")
-                    .icon(Icon::from(IconName::Brain))
-                    .label(effort_label)
-                    .tooltip("Choose how hard Claude thinks (/effort)")
+                    .label(effort.unwrap_or_else(|| "Effort".into()))
+                    .tooltip(effort_tip)
                     .disabled(!idle)
                     .on_click(send_listener(id, "/effort", cx)),
             )
             .child(separator(c.border))
-            .child(self.context_meter(id, pane, ready, cx))
-            .child(
+            .child(self.context_meter(id, pane, ready, cx));
+        if self.compact_shown(id) {
+            row = row.child(
                 small("compact")
                     .icon(Icon::from(IconName::FoldVertical))
                     .label("Compact")
                     .tooltip("Summarise the conversation to free context (/compact)")
                     .disabled(!idle)
                     .on_click(send_listener(id, "/compact", cx)),
-            )
-            .child(separator(c.border));
-
+            );
+        }
         let id_stop = id.to_owned();
         row = row.child(
             small("stop")
@@ -329,24 +405,28 @@ impl ProjectWindow {
                     this.interrupt_session(&id_stop, window, cx)
                 })),
         );
-        row = row.child(
-            small("rewind")
-                .icon(Icon::from(IconName::Undo2))
-                .tooltip("Go back to an earlier message (/rewind)")
-                .disabled(!idle)
-                .on_click(send_listener(id, "/rewind", cx)),
-        );
-        let id_clear = id.to_owned();
-        row = row.child(
-            small("clear")
-                .icon(Icon::from(IconName::Eraser))
-                .tooltip("Clear the conversation (/clear)…")
-                .disabled(!idle)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ask_clear(&id_clear, window, cx)
-                })),
-        );
 
+        // The user's buttons that fit, then ⋯.
+        let buttons = Self::toolbar_buttons(cx);
+        let shown = self.buttons_shown(id, split, &buttons);
+        row = row.child(separator(c.border));
+        for b in buttons.iter().take(shown) {
+            let usable = idle || (ready == Ready::Working && b.while_working);
+            let (id, text) = (id.to_owned(), b.text.clone());
+            row = row.child(
+                Button::new(SharedString::from(format!("st-{pane}-btn-{}", b.id)))
+                    .ghost()
+                    .size(ButtonSize::Sm)
+                    .icon(Icon::from(IconName::Play))
+                    .label(button_label(b))
+                    .tooltip(b.text.clone())
+                    .disabled(!usable)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_and_focus(&id, &text, window, cx)
+                    })),
+            );
+        }
+        let folded = buttons.len() - shown;
         let weak = cx.entity().downgrade();
         let id_menu = id.to_owned();
         let menu = &self.session_menus[usize::from(split)];
@@ -357,55 +437,40 @@ impl ProjectWindow {
                         .ghost()
                         .size(ButtonSize::Sm)
                         .icon(Icon::from(IconName::Ellipsis))
-                        .tooltip("More commands")
-                        .disabled(ready == Ready::Off),
+                        .tooltip(if folded > 0 {
+                            format!("Compact, Rewind, Clear, {folded} more of your buttons, and other commands")
+                        } else {
+                            "Compact, Rewind, Clear and other commands".to_owned()
+                        }),
                 )
                 .items(move |_, cx| {
                     let Some(this) = weak.upgrade() else {
                         return Vec::new();
                     };
-                    this.read(cx).more_menu(&id_menu, &this)
+                    this.read(cx).more_menu(&id_menu, split, &this, cx)
                 }),
         );
 
-        let buttons: Vec<SessionButton> = model(cx).read(cx).settings.session_buttons.clone();
-        let buttons: Vec<SessionButton> = buttons
-            .into_iter()
-            .filter(|b| !b.text.trim().is_empty())
-            .collect();
-        if !buttons.is_empty() {
-            row = row.child(separator(c.border));
-        }
-        for b in buttons {
-            let usable = idle || (ready == Ready::Working && b.while_working);
-            let label = if b.label.trim().is_empty() {
-                b.text.clone()
-            } else {
-                b.label.clone()
-            };
-            let (id, text) = (id.to_owned(), b.text.clone());
-            row = row.child(
-                Button::new(SharedString::from(format!("st-{pane}-btn-{}", b.id)))
-                    .ghost()
-                    .size(ButtonSize::Sm)
-                    .label(label)
-                    .tooltip(b.text.clone())
-                    .disabled(!usable)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.send_and_focus(&id, &text, window, cx)
-                    })),
-            );
-        }
-
+        // Usage, at the end. The bar's width is measured as it paints, so
+        // the buttons can fold when it narrows.
+        let width = self.toolbar_widths[usize::from(split)].clone();
         row.child(div().flex_1())
             .child(self.plan_meter(id, pane, ready, cx))
             .child(
-                small("edit")
-                    .icon(Icon::from(IconName::Settings2))
-                    .tooltip("Edit Session Buttons…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_doc(DocKey::SessionButtons, window, cx)
-                    })),
+                gpui_kit::canvas(
+                    move |bounds, window, _| {
+                        let w = f32::from(bounds.size.width);
+                        if (width.get() - w).abs() > 1. {
+                            width.set(w);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .into_any_element()
     }
@@ -529,6 +594,15 @@ impl ProjectWindow {
             .child(div().min_w(px(30.)).child(text))
             .tooltip(move |_, cx| LinesTooltip::build(tip.clone(), cx))
             .into_any_element()
+    }
+}
+
+/// A button's label: its own, else the text it sends.
+fn button_label(b: &SessionButton) -> String {
+    if b.label.trim().is_empty() {
+        b.text.clone()
+    } else {
+        b.label.clone()
     }
 }
 

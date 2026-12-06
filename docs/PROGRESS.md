@@ -1784,3 +1784,20 @@ From the UI review, approved by the user. 780×500.
 - [ ] The welcome window (quit with no projects open, or close the last one) shows the icon and both columns, light and dark.
 - [ ] Typing filters at once; Enter opens the first match; ⌘W still closes the window.
 - [ ] A closed window with several projects is listed under Windows and reopens whole.
+
+## Session bar in three groups
+
+From the UI review, approved by the user. Before: Model, Effort, the context meter, Compact, Stop, Rewind, Clear, ⋯, the user's buttons, then usage and a gear, all the same weight.
+
+- **The session:** "Opus · high" (the model and the effort as plain text buttons; the effort's tooltip says what it is), the context meter, and Stop. **Compact** appears beside the meter once the context is 70% full (where the meter turns amber).
+- **Your buttons**, each with ▶, then **⋯**.
+- **Usage** at the end. The gear is gone: Edit Session Buttons… is in ⋯.
+- **⋯** holds Compact, Rewind and Clear Conversation…, then your buttons that don't fit, then the less used commands (/context, /usage, /status, /memory, /init, /recap, /export, /plan, Side Question…), then Edit Session Buttons…. It is always enabled, so the buttons can be edited without a running session; each item is enabled when the session can take it.
+- **Folding:** each bar records its width as it paints (`ProjectWindow::toolbar_widths`, one per pane). Buttons that don't fit after the fixed parts (estimated from label lengths) move into ⋯, in order; ⋯'s tooltip says how many. A width change redraws once.
+
+**Verified (sandbox):** wide window: "Fake 1 · high │ meter 0% ◎ │ ▷ Run tests ▷ Progress ⋯ … Week 55%". At 880 px wide, Progress folded into ⋯ and was listed there under Clear Conversation…. The menu scrolls and ends with Edit Session Buttons….
+
+**Manual checks (Mac)**
+- [ ] The bar in the main pane and in a split pane; narrow the window and your buttons fold into ⋯ one by one, and come back when it widens.
+- [ ] Compact appears once the context reaches 70%.
+- [ ] ⋯ ▸ Rewind, Clear Conversation… and a folded button work; ⋯ opens with no session running and Edit Session Buttons… works.

@@ -274,6 +274,9 @@ pub struct ProjectWindow {
     pub context_menu: Entity<MenuState>,
     /// The “⋯” menus of the session bars: main pane, split pane.
     pub session_menus: [Entity<MenuState>; 2],
+    /// Each session bar's width at its last paint (main pane, split pane),
+    /// so the user's buttons that don't fit fold into its ⋯ menu.
+    pub toolbar_widths: [std::rc::Rc<std::cell::Cell<f32>>; 2],
     /// Which session bar's plan usage panel is open ("m" or "s").
     pub usage_panel: Option<&'static str>,
     close_confirmed: bool,
@@ -502,6 +505,7 @@ impl ProjectWindow {
             toast_task: None,
             context_menu,
             session_menus,
+            toolbar_widths: Default::default(),
             usage_panel: None,
             cleanup_days: 30,
             new_menu: cx.new(MenuState::new),
