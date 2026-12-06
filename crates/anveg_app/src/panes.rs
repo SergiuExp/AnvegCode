@@ -617,7 +617,7 @@ impl Render for ProjectWindow {
         let banner = self.render_banner(cx);
         let right = self.render_right(cx);
         let right = self.with_notes(right);
-        let toolbar = self.render_right_toolbar(cx);
+        let status_bar = self.render_status_bar(cx);
         let dialog = self.render_dialog(window, cx);
         let toast = self.toast.clone();
         let sidebar_width = self.sidebar_width;
@@ -776,8 +776,7 @@ impl Render for ProjectWindow {
                                         .flex_1()
                                         .min_h_0()
                                         .flex()
-                                        .child(div().flex_1().min_w_0().h_full().child(right))
-                                        .child(toolbar),
+                                        .child(div().flex_1().min_w_0().h_full().child(right)),
                                 ),
                         ),
                     );
@@ -785,19 +784,23 @@ impl Render for ProjectWindow {
                     // The logs panel along the bottom, under the sidebar
                     // and the main area; drag its top edge to resize it.
                     el.child(
-                        v_resizable("logs-split")
-                            .with_state(&self.logs_state)
-                            .child(resizable_panel().child(main))
-                            .child(
-                                resizable_panel()
-                                    .size(px(logs_height))
-                                    .size_range(px(80.)..px(1200.))
-                                    .child(logs),
-                            ),
+                        div().flex_1().min_h_0().child(
+                            v_resizable("logs-split")
+                                .with_state(&self.logs_state)
+                                .child(resizable_panel().child(main))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(logs_height))
+                                        .size_range(px(80.)..px(1200.))
+                                        .child(logs),
+                                ),
+                        ),
                     )
+                    .child(status_bar)
                 } else {
-                    el.child(div().flex_1().min_h_0().child(main))
-                        .child(div().flex_none().h(px(crate::logs_panel::BAR_HEIGHT)).child(logs))
+                    // Closed, the logs show only as the status bar's
+                    // newest line and its Logs toggle.
+                    el.child(div().flex_1().min_h_0().child(main)).child(status_bar)
                 }
             })
             .when_some(toast, |el, text| {

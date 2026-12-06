@@ -256,35 +256,6 @@ impl ProjectWindow {
         }
     }
 
-    /// The narrow toolbar on the right edge of the window.
-    pub fn render_right_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::of(cx);
-        div()
-            .w(gpui_kit::px(36.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .pt_1()
-            .border_l_1()
-            .border_color(c.border)
-            .child(
-                Button::new("toolbar-notes")
-                    .ghost()
-                    .size(ButtonSize::Sm)
-                    .icon(Icon::from(gpui_kit::assets::IconName::FileText))
-                    .toggled(self.notes_open).selected(self.notes_open)
-                    .tooltip(if self.notes_open {
-                        "Hide Notes (⌘⌥N)"
-                    } else {
-                        "Show Notes (⌘⌥N)"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_notes(window, cx))),
-            )
-            .into_any_element()
-    }
-
     /// The right side's content, with the Notes panel beside it when open.
     pub fn with_notes(&mut self, content: AnyElement) -> AnyElement {
         let Some(panel) = self.notes_panel.clone().filter(|_| self.notes_open) else {

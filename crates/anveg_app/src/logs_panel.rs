@@ -14,7 +14,7 @@ use futures::StreamExt as _;
 use gpui_cn::prelude::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, px,
 };
 
@@ -23,6 +23,7 @@ use crate::op_log_view::{OpLogView, newest_line};
 use crate::ui::Colors;
 
 /// The bar's height (the panel's height when closed).
+/// The open panel's header (its tabs and buttons).
 pub const BAR_HEIGHT: f32 = 28.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl LogTab {
         if key == "github" { Self::GitHub } else { Self::Git }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Git => "Git",
             Self::GitHub => "GitHub",
@@ -148,6 +149,13 @@ impl LogsPanel {
         self.changed(window, cx);
     }
 
+    /// The newest line of the log that changed last ("Git: Pushed main"),
+    /// and whether it failed: the status bar shows it.
+    pub fn preview(&self, cx: &App) -> Option<(LogTab, String, bool)> {
+        let log = self.view(self.latest).read(cx).log().clone();
+        newest_line(&log).map(|(text, failed)| (self.latest, text, failed))
+    }
+
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = !self.open;
         self.changed(window, cx);
@@ -180,13 +188,6 @@ impl LogsPanel {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.click_tab(tab, window, cx)))
         };
-        let preview = (!self.open)
-            .then(|| {
-                let log = self.view(self.latest).read(cx).log().clone();
-                newest_line(&log).map(|(text, failed)| (format!("{}: {text}", self.latest.label()), failed))
-            })
-            .flatten();
-        let failed = preview.as_ref().is_some_and(|p| p.1);
         div()
             .flex_none()
             .h(px(BAR_HEIGHT))
@@ -198,31 +199,9 @@ impl LogsPanel {
             .bg(c.sidebar)
             .border_t_1()
             .border_color(c.border)
-            .child(
-                Button::new("logs-toggle")
-                    .ghost()
-                    .size(ButtonSize::Xs)
-                    .icon(Icon::from(if self.open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronUp
-                    }))
-                    .tooltip(if self.open { "Hide the logs (⌥⌘L)" } else { "Show the logs (⌥⌘L)" })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx))),
-            )
             .child(tab_button(LogTab::Git, cx))
             .child(tab_button(LogTab::GitHub, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl_2()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(if failed { c.destructive } else { c.muted_foreground })
-                    .children(preview.map(|p| p.0)),
-            )
+            .child(div().flex_1())
             .when(self.open, |el| {
                 let empty = current_log.is_empty();
                 el.child(
@@ -245,6 +224,14 @@ impl LogsPanel {
                         .tooltip("Clear the log")
                         .disabled(empty)
                         .on_click(move |_, _, _| current_log.clear()),
+                )
+                .child(
+                    Button::new("logs-close")
+                        .ghost()
+                        .size(ButtonSize::Xs)
+                        .icon(Icon::from(IconName::ChevronDown))
+                        .tooltip("Hide the logs (⌥⌘L)")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx))),
                 )
             })
     }

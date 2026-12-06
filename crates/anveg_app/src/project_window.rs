@@ -428,6 +428,8 @@ impl ProjectWindow {
             this.save_soon(cx);
             cx.notify();
         }));
+        // A new log line shows in the status bar.
+        subscriptions.push(cx.observe(&logs, |_, _, cx| cx.notify()));
         let logs_state = cx.new(|_| ResizableState::default());
         subscriptions.push(cx.subscribe(
             &logs_state,

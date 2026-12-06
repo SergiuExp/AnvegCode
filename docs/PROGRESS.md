@@ -1801,3 +1801,24 @@ From the UI review, approved by the user. Before: Model, Effort, the context met
 - [ ] The bar in the main pane and in a split pane; narrow the window and your buttons fold into ⋯ one by one, and come back when it widens.
 - [ ] Compact appears once the context reaches 70%.
 - [ ] ⋯ ▸ Rewind, Clear Conversation… and a folded button work; ⋯ opens with no session running and Edit Session Buttons… works.
+
+## One status bar
+
+From the UI review, approved by the user. Before, the bottom strip was the closed logs panel (its toggle, Git and GitHub tabs and newest line), and a 36 px column on the right held only the Notes button.
+
+- **`status_bar.rs`:** a 24 px bar along the bottom of the project window, under the sidebar, the main area and the logs panel when it is open:
+  - **Branch** (the first repository's), with ↑ commits to push and ↓ to pull. Click: the Git tab.
+  - **"N running"**: a blue dot while any is working, grey when all are idle. Click: the Sessions tab.
+  - **"N needs input"**, amber. Click: the first waiting session.
+  - **The newest log line** ("Git: 21:47:57 ✓ repo: git add -- src/main.rs"), red when it failed, while the logs are closed. Click: that log.
+  - **Logs** and **Notes** toggles on the right, shaded while open.
+- **The right-hand column is gone**, so the main area is 36 px wider.
+- **The logs panel** shows only when open. Its header keeps the Git / GitHub tabs, Copy and Clear, plus a ⌄ that hides it. `LogsPanel::preview` gives the bar its newest line; the window redraws when a log changes.
+
+**Verified (sandbox):** dark theme. The bar read "feature-x ↑1 · 1 running … Logs Notes". Logs opened the panel above the bar and Notes the panel on the right, both shaded. Staging a file put "Git: … ✓ repo: git add -- src/main.rs" in the bar.
+
+**Manual checks (Mac)**
+- [ ] The bar is under everything, and the window's bottom corners still look right.
+- [ ] Branch, running, needs input and the log line each do what they say; Logs and Notes toggle, as do ⌥⌘L and ⌘⌥N.
+- [ ] A failed push shows its line in red in the bar.
+- [ ] A project with no git repository shows no branch, and the rest still lines up.
