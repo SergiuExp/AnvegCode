@@ -1678,3 +1678,49 @@ The owner asked for the plan's usage in the session, as Claude chat shows it, wi
 - [ ] A minimized (windowed) project window: choosing it from the Dock menu brings it back.
 - [ ] Window menu ▸ a project, File ▸ Open Recent ▸ an open project, and a notification click: the same.
 
+## Switch Project: a dropdown left of the project tabs (owner's request, 2026-12-06)
+
+- **Where:** a button (a folders icon with ▾) at the left end of the project tabs row, before the window's name. ⇧⌘P and Window ▸ Switch Project… open it too.
+- **What it lists:**
+  - a filter field, focused, so typing filters straight away;
+  - **Open:** every open project in every window. This window's tabs come first, in order, with ✓ on the shown one. With several windows each row has its window's name, and an amber dot when a session there needs input;
+  - a divider;
+  - **Recent:** the other known projects, most recently opened first (30 before typing). A missing folder is dimmed and says so;
+  - a footer with Open Project…
+- **Filtering:** every word typed must appear in the name or the folder, ignoring case. Both sections filter; an empty one says nothing matches.
+- **Choosing:** ↑↓ and Enter, or a click.
+  - **An open project** is shown: its window comes forward with that tab, into its Space in full screen.
+  - **A recent project** turns the dropdown into a short question, chosen by where the project was (`anveg_core::project_switcher::offer`):
+    - **Closed from a window that is still open:** "Add to “Backend”" (or "Open in This Window" when it's this one), or "Open in New Window".
+    - **Closed with its whole window**, which had other projects that aren't open now: "Open the Whole Window (N projects)", or "Open Just This Project" (here). The note names the others.
+    - **Otherwise:** "Open in This Window", or "Open in New Window".
+  - Enter picks the first choice. Esc or ‹ goes back to the list, and Esc on the list closes it. A missing folder offers no choice and says why.
+  - A new window is the size of this one, a little down and right (or full screen, like this one).
+- **What it remembers:**
+  - Closing a project's tab records the window it was in (`last_window` in projects.json).
+  - App windows now keep their id across launches (`id` in state.json), so "the window it was closed from" still means that window after a restart.
+  - A whole closed window comes from the recent windows list (`recent-windows.json`).
+- **Fixes on the way:**
+  - The popover's Escape is a key binding that fires before the dropdown's own key handler, so the dropdown handles that action: it goes back from the question and closes otherwise.
+  - The lists are read when the dropdown is drawn, not while its window is being updated. Reading them then crashed (GPUI's double lease).
+
+**Verified (sandbox):** dark and light themes, two windows.
+- Backend (proj, api-server) listed Open, then Recent (newproj, norepo, repo2, existing-lib). "repo" filtered by folder too.
+- existing-lib offered "Open the Whole Window (2 projects)", naming repo2; Enter opened the window "Libs" with both.
+- newproj said "It was last open in this window."
+- norepo offered "Open in This Window", and Enter added it as a tab.
+- After closing api-server's tab in Backend, the dropdown in Libs offered "Add to “Backend”", and Enter put it back there.
+- Libs listed all open projects with window badges, its own first.
+- Esc from a question went back to the list.
+- After a restart both windows came back with the same ids.
+- Tests: `filter_words_match_name_or_folder` and `offers_by_where_the_project_was` (core); `names_join_naturally` (app).
+- Noticed: right after launch, before anything in the window has focus, ⇧⌘P (like the other shortcuts) does nothing on the Linux test display until something is clicked.
+
+**Manual checks (Mac)**
+- [ ] The button sits left of the project tabs, windowed and in full screen. ⇧⌘P opens it with the cursor in the filter.
+- [ ] Two windows: rows show each project's window, and choosing one in the other window goes there (also in full screen).
+- [ ] Close a tab, then choose that project: "Add to “<window>”" puts it back there.
+- [ ] Close a window with three projects, then choose one of them: "Open the Whole Window" brings all three back; "Open Just This Project" adds only it here.
+- [ ] A project never closed this way: "Open in This Window" / "Open in New Window".
+- [ ] Esc on the question goes back; Esc on the list closes it.
+

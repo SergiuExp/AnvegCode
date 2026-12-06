@@ -11,7 +11,7 @@
 //! top rows; see `platform`).
 
 use gpui_cn::prelude::*;
-use gpui_cn::{ContextMenu, MenuEntry, MenuItem as CnMenuItem, MenuSubmenu, TitleBar};
+use gpui_cn::{ContextMenu, MenuEntry, MenuItem as CnMenuItem, MenuSubmenu, Popover, TitleBar};
 use gpui_kit::assets::IconName;
 use gpui_kit::{
     AnyElement, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -106,6 +106,45 @@ impl AppWindow {
                 .cursor_pointer()
                 .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
             )
+            .into_any_element()
+    }
+
+    /// The project switcher's button, left of the tabs.
+    fn switcher_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let content = self.switcher.clone();
+        let input_focus = content.as_ref().map(|s| s.read(cx).input_focus(cx));
+        let trigger = Button::new("project-switcher-button")
+            .ghost()
+            .size(ButtonSize::Sm)
+            .icon(Icon::from(IconName::Folders))
+            .trailing_icon(Icon::from(IconName::ChevronDown))
+            .tooltip("Switch Project… (⇧⌘P)")
+            .toggled(self.switcher_open);
+        div()
+            .flex_shrink_0()
+            .self_center()
+            .pr_1()
+            // Its own press: a press on the bar around it moves the window.
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
+            .child({
+                let popover = Popover::new("project-switcher");
+                // Opening moves focus to the filter, so typing filters.
+                let popover = match &input_focus {
+                    Some(f) => popover.track_focus(f),
+                    None => popover,
+                };
+                popover
+                    .open(self.switcher_open && content.is_some())
+                    .on_open_change(move |open, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.set_switcher_open(open, window, cx));
+                    })
+                    .trigger(trigger)
+                    .content(move |_, _| match content {
+                        Some(view) => view.into_any_element(),
+                        None => div().into_any_element(),
+                    })
+            })
             .into_any_element()
     }
 
@@ -314,12 +353,26 @@ impl AppWindow {
                 .h(px(34.))
                 .px_1()
                 .child(self.window_buttons(cx))
+                .child(self.switcher_button(cx))
                 .child(tabs)
                 .into_any_element()
         } else {
             // Room for macOS's window buttons, and dragging moves the
             // window.
-            row.child(TitleBar::new().child(tabs)).into_any_element()
+            let switcher = self.switcher_button(cx);
+            row.child(
+                TitleBar::new().child(
+                    div()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_end()
+                        .child(switcher)
+                        .child(tabs),
+                ),
+            )
+            .into_any_element()
         }
     }
 }

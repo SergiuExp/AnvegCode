@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::actions::*;
 use crate::model::{AppModel, ModelEvent, OpenAppWindow, OpenWindow, model};
+use crate::project_switcher::{ProjectSwitcher, SwitcherEvent};
 use crate::project_window::{ProjectWindow, ProjectWindowEvent};
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt};
@@ -62,6 +63,9 @@ pub struct AppWindow {
     /// not forget it.
     pub restore_fullscreen: bool,
     pub tab_menu: Entity<MenuState>,
+    /// The project switcher left of the tabs (made on first use).
+    pub switcher: Option<Entity<ProjectSwitcher>>,
+    pub switcher_open: bool,
     project_subscriptions: Vec<(EntityId, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -140,6 +144,8 @@ impl AppWindow {
             buttons_hovered: false,
             restore_fullscreen: false,
             tab_menu,
+            switcher: None,
+            switcher_open: false,
             project_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -282,6 +288,55 @@ impl AppWindow {
     }
 
     // -----------------------------------------------------------------
+    // Project switcher
+    // -----------------------------------------------------------------
+
+    /// Open (or close) the project switcher, with an empty filter.
+    pub fn set_switcher_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher_open = open;
+        if open {
+            let switcher = match &self.switcher {
+                Some(s) => {
+                    s.update(cx, |s, cx| s.reset(window, cx));
+                    s.clone()
+                }
+                None => {
+                    let id = self.id;
+                    let s = cx.new(|cx| ProjectSwitcher::new(id, window, cx));
+                    let sub = cx.subscribe_in(&s, window, |this, _, event, window, cx| {
+                        this.on_switcher(event, window, cx)
+                    });
+                    self._subscriptions.push(sub);
+                    self.switcher = Some(s.clone());
+                    s
+                }
+            };
+            // Typing filters straight away (once the popup is drawn).
+            let handle = gpui_kit::Focusable::focus_handle(switcher.read(cx), cx);
+            window.focus(&handle, cx);
+            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        } else if let Some(view) = self.active_project().cloned() {
+            view.update(cx, |p, cx| p.show_current(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_switcher(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_switcher_open(false, window, cx);
+        let from = self.id;
+        match *event {
+            SwitcherEvent::Show(project) => cx.defer(move |cx| {
+                crate::windows::show_project(project, cx);
+            }),
+            SwitcherEvent::Open { project, to } => {
+                cx.defer(move |cx| crate::windows::open_project_at(project, to, Some(from), cx))
+            }
+            SwitcherEvent::ReopenWindow(id) => cx.defer(move |cx| crate::windows::reopen_window(id, cx)),
+            SwitcherEvent::Dismiss => {}
+        }
+    }
+
+    // -----------------------------------------------------------------
     // Closing
     // -----------------------------------------------------------------
 
@@ -304,6 +359,16 @@ impl AppWindow {
             return;
         };
         let closing = self.closing && self.projects.len() > 1;
+        // The project switcher offers it back to this window.
+        let project_id = self.projects[index].read(cx).project_id;
+        let window_id = self.id;
+        self.model.update(cx, |m, cx| {
+            m.update_projects(cx, |s| {
+                if let Some(p) = s.get_mut(project_id) {
+                    p.last_window = Some(window_id);
+                }
+            })
+        });
         self.remove_at(index, window, cx);
         if closing && self.close_all(window, cx) {
             window.remove_window();
@@ -427,6 +492,7 @@ impl AppWindow {
     /// The window's entry in `state.json`.
     pub fn window_state(&self, cx: &gpui_kit::App) -> AppWindowState {
         AppWindowState {
+            id: Some(self.id),
             name: self.name.clone(),
             bounds: self.bounds(),
             projects: self
@@ -493,6 +559,10 @@ impl Render for AppWindow {
                 cx.defer(move |cx| crate::windows::merge_all_into(id, cx));
             }))
             .on_action(cx.listener(|this, _: &RenameWindow, window, cx| this.begin_rename(window, cx)))
+            .on_action(cx.listener(|this, _: &SwitchProject, window, cx| {
+                let open = !this.switcher_open;
+                this.set_switcher_open(open, window, cx)
+            }))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .child(tabs)

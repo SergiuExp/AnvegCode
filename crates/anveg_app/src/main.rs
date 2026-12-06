@@ -28,6 +28,7 @@ mod menus;
 mod model;
 mod commands_view;
 mod project_commands;
+mod project_switcher;
 mod notes_panel;
 mod open_github;
 mod panes;

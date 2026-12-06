@@ -72,6 +72,7 @@ actions!(
         MoveProjectToNewWindow,
         MergeAllWindows,
         RenameWindow,
+        SwitchProject,
     ]
 );
 
@@ -141,6 +142,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("cmd-shift-f", FindInFiles, None),
         KeyBinding::new("cmd-shift-o", FindFileName, None),
+        KeyBinding::new("cmd-shift-p", SwitchProject, None),
         KeyBinding::new("cmd-alt-n", ToggleNotes, None),
         KeyBinding::new("cmd-alt-l", ToggleLogs, None),
         KeyBinding::new("cmd-alt-s", SaveAll, None),

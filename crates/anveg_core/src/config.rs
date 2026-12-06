@@ -248,6 +248,11 @@ pub struct Project {
     /// Toolbar commands (build, run, test…), in toolbar order.
     #[serde(default)]
     pub commands: Vec<ProjectCommand>,
+    /// The app window it was last closed from (its tab closed while the
+    /// window stayed open): the project switcher offers to add it back
+    /// there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_window: Option<Uuid>,
     /// Unix milliseconds.
     pub created_at: i64,
     /// Unix milliseconds.
@@ -268,6 +273,7 @@ impl Project {
             main_folder,
             extra_folders: Vec::new(),
             commands: Vec::new(),
+            last_window: None,
             created_at: now,
             last_opened_at: now,
         }
@@ -614,6 +620,9 @@ impl WindowState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppWindowState {
+    /// Kept across launches, so a project closed from this window can be
+    /// offered back to it (`Project::last_window`).
+    pub id: Option<Uuid>,
     /// The name the user gave it; `None` names it after its projects.
     pub name: Option<String>,
     pub bounds: Option<SavedBounds>,
@@ -670,6 +679,7 @@ impl AppState {
                 .and_then(|id| projects.iter().position(|p| *p == id))
                 .unwrap_or(0);
             out.push(AppWindowState {
+                id: w.id,
                 name: w.name.clone(),
                 bounds: w.bounds,
                 projects,
@@ -686,6 +696,7 @@ impl AppState {
             match out.first_mut() {
                 Some(first) => first.projects.extend(rest),
                 None => out.push(AppWindowState {
+                    id: None,
                     name: None,
                     bounds: self.windows.iter().find_map(|w| w.bounds),
                     projects: rest,
@@ -857,6 +868,7 @@ mod tests {
         w.active_doc = Some(1);
         let state = AppState {
             app_windows: vec![AppWindowState {
+                id: None,
                 name: Some("Mobile".into()),
                 bounds: w.bounds,
                 projects: vec![w.project_id],
@@ -904,6 +916,7 @@ mod tests {
         assert_eq!(
             state.app_windows_to_restore(),
             vec![AppWindowState {
+                id: None,
                 name: None,
                 bounds: Some(frame(1.0)),
                 projects: vec![a, b, c],
@@ -919,6 +932,7 @@ mod tests {
             windows: vec![WindowState::new(a), WindowState::new(b), WindowState::new(c)],
             app_windows: vec![
                 AppWindowState {
+                    id: None,
                     name: None,
                     bounds: None,
                     projects: vec![gone, a],
@@ -926,6 +940,7 @@ mod tests {
                 },
                 // Only projects without state: dropped.
                 AppWindowState {
+                    id: None,
                     name: Some("Old".into()),
                     bounds: None,
                     projects: vec![gone],
@@ -933,6 +948,7 @@ mod tests {
                 },
                 // `a` is already in the first window.
                 AppWindowState {
+                    id: None,
                     name: Some("Two".into()),
                     bounds: None,
                     projects: vec![b, a],

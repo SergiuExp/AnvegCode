@@ -24,6 +24,7 @@ pub mod path_tree;
 pub mod paths;
 pub mod procinfo;
 pub mod process;
+pub mod project_switcher;
 pub mod recent_windows;
 pub mod search;
 pub mod session_index;

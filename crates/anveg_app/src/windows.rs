@@ -66,7 +66,7 @@ pub fn open_project(
             // this outside of one, e.g. from `cx.defer`.
             tracing::warn!(%project_id, "could not add the tab to the front window; opening a new window");
         }
-        open_window(None, None, vec![p], 0, cx);
+        open_window(None, None, None, vec![p], 0, cx);
     }
     crate::welcome::close(cx);
 }
@@ -112,6 +112,7 @@ pub fn show_project(project_id: Uuid, cx: &mut App) -> bool {
 /// One saved as full screen opens at its frame and is returned for
 /// [`enter_full_screen`] too.
 fn open_window(
+    id: Option<Uuid>,
     name: Option<String>,
     saved: Option<SavedBounds>,
     projects: Vec<ProjectToOpen>,
@@ -142,7 +143,7 @@ fn open_window(
         ..TitleBar::window_options(cx)
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| AppWindow::new(Uuid::new_v4(), name, projects, active, window, cx))
+        cx.new(|cx| AppWindow::new(id.unwrap_or_else(Uuid::new_v4), name, projects, active, window, cx))
     }) {
         Ok((handle, view)) => {
             crate::welcome::close(cx);
@@ -346,12 +347,63 @@ pub fn restore(cx: &mut App) -> usize {
             model.update(cx, |m, cx| m.update_projects(cx, |p| p.touch(*id)));
         }
         opened += projects.len();
-        if let Some((_, Some(wait))) = open_window(w.name, w.bounds, projects, active, cx) {
+        if let Some((_, Some(wait))) = open_window(w.id, w.name, w.bounds, projects, active, cx) {
             full.push(wait);
         }
     }
     enter_full_screen(full, cx);
     opened
+}
+
+/// The project switcher: open a project that isn't open, as a tab of an
+/// open window or in a new window (the size of `from`'s, a little down
+/// and right, or full screen as it is). An open project is just shown.
+pub fn open_project_at(project_id: Uuid, to: MoveTarget, from: Option<Uuid>, cx: &mut App) {
+    if show_project(project_id, cx) {
+        return;
+    }
+    let model = model(cx);
+    if model.read(cx).projects.get(project_id).is_none() {
+        return;
+    }
+    model.update(cx, |m, cx| m.update_projects(cx, |p| p.touch(project_id)));
+    let p = ProjectToOpen {
+        project_id,
+        saved: None,
+        resume: Vec::new(),
+    };
+    match to {
+        MoveTarget::Window(id) => {
+            let target = model
+                .read(cx)
+                .app_window(id)
+                .and_then(|w| Some((w.handle, w.view.upgrade()?)));
+            let Some((handle, host)) = target else {
+                return;
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                host.update(cx, |h, cx| h.add_project(p, true, window, cx));
+                crate::platform::bring_to_front(window);
+            });
+        }
+        MoveTarget::NewWindow => {
+            let bounds = from
+                .and_then(|id| model.read(cx).app_window(id))
+                .and_then(|w| w.view.upgrade())
+                .and_then(|w| w.read(cx).bounds())
+                .map(|mut b| {
+                    if !b.fullscreen {
+                        b.x += 30.;
+                        b.y += 30.;
+                    }
+                    b
+                });
+            if let Some((_, wait)) = open_window(None, None, bounds, vec![p], 0, cx) {
+                enter_full_screen(wait.into_iter().collect(), cx);
+            }
+        }
+    }
+    crate::welcome::close(cx);
 }
 
 /// File ▸ Open Recent ▸ <closed window>: open it again in a new window
@@ -389,7 +441,7 @@ pub fn reopen_window(id: Uuid, cx: &mut App) {
             resume: Vec::new(),
         })
         .collect();
-    if let Some((_, Some(wait))) = open_window(recent.name, recent.bounds, projects, active, cx) {
+    if let Some((_, Some(wait))) = open_window(None, recent.name, recent.bounds, projects, active, cx) {
         enter_full_screen(vec![wait], cx);
     }
 }
@@ -624,7 +676,7 @@ fn finish_move(project_id: Uuid, to: MoveTarget, cx: &mut App) -> Option<Uuid> {
                 }
                 b
             });
-            open_window(None, bounds, vec![p], 0, cx).and_then(|(w, wait)| {
+            open_window(None, None, bounds, vec![p], 0, cx).and_then(|(w, wait)| {
                 enter_full_screen(wait.into_iter().collect(), cx);
                 let w = w.read(cx);
                 Some((w.id, w.projects.first()?.clone()))

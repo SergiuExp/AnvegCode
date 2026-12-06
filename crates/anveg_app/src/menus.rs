@@ -215,6 +215,7 @@ pub fn install(cx: &App) {
                 MenuItem::separator(),
                 MenuItem::action("Show Next Project", NextProject),
                 MenuItem::action("Show Previous Project", PreviousProject),
+                MenuItem::action("Switch Project…", SwitchProject),
                 MenuItem::separator(),
                 MenuItem::action("Move Project to New Window", MoveProjectToNewWindow),
             ];

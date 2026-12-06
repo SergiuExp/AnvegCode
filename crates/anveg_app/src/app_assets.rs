@@ -62,6 +62,8 @@ gpui_kit::assets::icon_assets!(
         WholeWord,
         Regex,
         Funnel,
+        // The project switcher's button.
+        Folders,
     ]
 );
 

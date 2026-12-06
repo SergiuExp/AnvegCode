@@ -61,7 +61,7 @@ const RESERVED: &[&str] = &[
     "cmd-g", "cmd-shift-g", "cmd-\\", "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6",
     "cmd-7", "cmd-8", "cmd-9", "cmd-0", "cmd--", "cmd-=", "cmd-p", "cmd-alt-n", "cmd-s",
     "cmd-alt-s", "cmd-shift-1", "cmd-shift-2", "cmd-shift-3", "cmd-shift-4", "cmd-l",
-    "cmd-shift-l", "cmd-enter", "cmd-shift-f", "cmd-shift-o", "cmd-c", "cmd-v", "cmd-x", "cmd-a", "cmd-z", "cmd-shift-z",
+    "cmd-shift-l", "cmd-enter", "cmd-shift-f", "cmd-shift-o", "cmd-shift-p", "cmd-c", "cmd-v", "cmd-x", "cmd-a", "cmd-z", "cmd-shift-z",
     "cmd-up", "cmd-down", "cmd-left", "cmd-right", "cmd-pageup", "cmd-pagedown",
     "cmd-backspace", "cmd-delete",
 ];
