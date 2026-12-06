@@ -93,3 +93,39 @@ pub fn sync(cx: &mut App) {
     // gpui-cn owns the gpui-base projection.
     gpui_cn::Theme::update(cx, |_| {});
 }
+
+/// Apply the Appearance setting. gpui-cn follows macOS in System mode;
+/// the observer installed by [`follow`] copies the result on.
+pub fn apply(appearance: anveg_core::config::Appearance, cx: &mut App) {
+    use anveg_core::config::Appearance;
+    // The development override (ANVEG_THEME, see main.rs) wins.
+    if cfg!(debug_assertions) && std::env::var_os("ANVEG_THEME").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let mode = match appearance {
+        Appearance::System => gpui_cn::ThemeMode::System,
+        Appearance::Light => gpui_cn::ThemeMode::Light,
+        Appearance::Dark => gpui_cn::ThemeMode::Dark,
+    };
+    if gpui_cn::Theme::global(cx).mode != mode {
+        gpui_cn::Theme::change(mode, cx);
+    }
+}
+
+/// Keep gpui-component in step whenever gpui-cn's theme changes: the
+/// Appearance setting, or macOS switching between light and dark.
+pub fn follow(cx: &mut App) {
+    sync(cx);
+    // Only when light/dark or the colors change: `sync` itself updates
+    // gpui-cn's theme (which calls this again), and gpui-component renames
+    // the UI font to the one it resolves, so its own check never settles.
+    let mut last = (cx.theme().is_dark(), cx.theme().background());
+    cx.observe_global::<gpui_cn::Theme>(move |cx| {
+        let now = (cx.theme().is_dark(), cx.theme().background());
+        if now != last {
+            last = now;
+            sync(cx);
+        }
+    })
+    .detach();
+}

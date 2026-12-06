@@ -89,6 +89,19 @@ pub struct Settings {
     /// A quiet tip under the commit message when its first line is longer
     /// than GitHub shows in full. Off by default.
     pub commit_subject_hint: bool,
+    /// Light or dark, or as macOS is set. Terminals follow it too.
+    pub appearance: Appearance,
+}
+
+/// The app's light or dark look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    /// As macOS is set, switching live.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Which plan limit the usage meter on the session bar shows.
@@ -199,6 +212,7 @@ impl Default for Settings {
             github_client_id: None,
             plan_meter: PlanMeter::default(),
             commit_subject_hint: false,
+            appearance: Appearance::default(),
         }
     }
 }

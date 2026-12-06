@@ -631,6 +631,8 @@ impl AppModel {
             self.claude = None;
             self.detect(cx);
         }
+        let appearance = self.settings.appearance;
+        cx.defer(move |cx| crate::component_theme::apply(appearance, cx));
         cx.emit(ModelEvent::SettingsChanged);
         cx.notify();
     }

@@ -1744,3 +1744,26 @@ The first round from a UI/UX review of every screen: small fixes that change no 
 - [ ] Git tab at the default sidebar width: the five views are on one line.
 - [ ] Session list and Git history show "yesterday", "3 days ago" and so on.
 - [ ] Welcome window lists folders as `~/…`.
+
+## Appearance setting, and Settings in sections
+
+Two of the larger changes from the UI review, approved by the user.
+
+- **Appearance** (Settings ▸ Appearance): System, Light or Dark (`appearance` in settings.json, System by default).
+  - It sets gpui-cn's theme mode (`component_theme::apply`), at launch and whenever the setting changes. In debug builds `ANVEG_THEME` still wins, for the Linux test display.
+  - `component_theme::follow` copies gpui-cn's theme onto gpui-component's (the code editor, diffs, Markdown) whenever light/dark or the background changes. Before, that copy ran once at launch, so the editor did not follow macOS switching between light and dark while the app ran.
+  - Terminals take their colors from the app's theme, not the window's appearance, so Light or Dark applies to them too, live.
+  - **Fixed on the way:** the first version of the observer re-synced on every theme change, and gpui-component renames the UI font to the one it resolves, so the "up to date" check never held: the app looped at full CPU. It now re-syncs only when light/dark or the background changes.
+- **Settings window:** 780×620, a 200 px sidebar of sections with icons (General, Appearance, Claude, Sessions, Terminal, Editor, Git, GitHub), and the chosen section on the right under its title.
+  - Settings sit in bordered cards with dividers. Text fields are 260 px; switches and choices take their own width, so labels wrap less.
+  - "Status and resources" became **Sessions** (notifications, finish sound, idle stop, memory). The status-line switch moved to **Claude**, and Language servers is a sub-heading of **Editor**.
+  - **Search** above the sections: every word must appear in a setting's name, help or section. Matches are listed under their sections' names; "No settings match" otherwise. Choosing a section clears the search.
+  - Paths shown (the detected claude, the config directory) use `~`.
+
+**Verified (sandbox):** following the system (light on the test display), Settings ▸ Appearance ▸ Dark turned the window, the session list and the running terminal dark at once, and saved `"appearance": "dark"`. Idle CPU afterwards was about 1.5%. Searching "font" listed Terminal ▸ Font family and Font size. All eight sections render.
+
+**Manual checks (Mac)**
+- [ ] Settings ▸ Appearance ▸ Light and Dark switch every window, the terminals, an open file and a diff at once.
+- [ ] With System, switching macOS between light and dark switches the app, including an open file's editor.
+- [ ] The app launches in the chosen appearance.
+- [ ] Search finds settings in any section; clicking a section clears it.

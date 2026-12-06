@@ -11,6 +11,7 @@ A lightweight, native macOS app for managing many [Claude Code](https://code.cla
 - **Switch Project** (the button left of the project tabs, or ⇧⌘P): a dropdown with a filter field, the open projects in every window (with each one's window), then the recent ones. Typing filters both by name or folder. An open project is shown. For a recent one it asks how to open it: back into the window it was closed from (or a new window), its whole closed window with the other projects (or just it), or in this window (or a new one).
 - **Recent windows:** closing a window with several project tabs keeps it in File ▸ Open Recent and on the welcome window, so it can come back whole (its tabs in order, each with its open files and sidebar tab, its name and frame) besides reopening each project on its own. The last 10 are kept.
 - In **full screen**, the project tabs row starts with the close and exit-full-screen window buttons; macOS's slide-down title bar is hidden so nothing covers the app.
+- **Settings** (⌘,) has a sidebar of sections (General, Appearance, Claude, Sessions, Terminal, Editor, Git, GitHub) and a search field that shows every matching setting across them. **Appearance** is System, Light or Dark; the terminals, editor and diffs follow it, and System switches live with macOS.
 - A short, low **bass-riff chime when Claude finishes** a turn (Settings: off, only when you are not looking, or always).
 - **Toolbar commands** per project (build, run, test…): buttons in the top bar and optional ⌘ shortcuts that run a shell command in a terminal tab of their own (or a new tab each time). Each button gets an icon picked from its name (Build a hammer, Test a flask, Debug a bug, Deploy a rocket…), or one you choose from 28 built-in icons, or none.
 - **Find in Files** (⇧⌘F, Edit menu, or the Files toolbar): a popup with two tabs. **In Files** searches the text of every file in the project and lists each matching line under its file, with the matches highlighted; **File Names** (⇧⌘O) lists the files whose name matches (a `/` in the query matches the path). Options: match case, whole words, regular expression, and include files `.gitignore` leaves out (to find `.env`, say), plus a file mask such as `*.rs, !*.lock`. Results appear as they are found; Enter or a click opens the file at the match. The popup keeps its query and results until you open it again.
@@ -30,7 +31,7 @@ macOS 12+ (Apple silicon and Intel). Linux and Windows are deferred. The code al
   - For an offline build, set `GHOSTTY_RELEASE_DIR` to a directory holding the release files (see the `ghostty-vt-sys` crate's README).
   - Zig **0.17** is needed only to build libghostty-vt from source (`GHOSTTY_VT_FROM_SOURCE=1`, or on Linux).
 - **Claude Code** installed (`claude` on your login shell's `PATH`, or set its path in Settings).
-- Optional: **`git`** (the Git tab), and **language servers** such as `rust-analyzer`, `typescript-language-server`, `pyright-langserver` or `gopls` (Settings ▸ Language servers). All are found on your login shell's `PATH` and run as separate processes.
+- Optional: **`git`** (the Git tab), and **language servers** such as `rust-analyzer`, `typescript-language-server`, `pyright-langserver` or `gopls` (Settings ▸ Editor ▸ Language servers). All are found on your login shell's `PATH` and run as separate processes.
 
 ## Build and run
 

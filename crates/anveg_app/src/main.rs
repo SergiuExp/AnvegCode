@@ -91,11 +91,13 @@ fn main() {
             Ok("light") => gpui_cn::Theme::change(gpui_cn::ThemeMode::Light, cx),
             _ => {}
         }
-        component_theme::sync(cx);
         actions::bind_keys(cx);
 
         let app_model = cx.new(|cx| AppModel::new(paths, cx));
+        let appearance = app_model.read(cx).settings.appearance;
         cx.set_global(ModelHandle(app_model));
+        component_theme::apply(appearance, cx);
+        component_theme::follow(cx);
         install_actions(cx);
         menus::install(cx);
         project_commands::bind_shortcuts(cx);

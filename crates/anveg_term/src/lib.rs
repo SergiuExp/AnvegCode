@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use anveg_core::files::{PathLink, path_link_at};
 use anveg_core::launcher::LaunchSpec;
+use gpui_cn::ActiveTheme as _;
 use gpui_cn::terminal::{
     EngineOptions, LocalTerminalOptions, Terminal, TerminalAppearance, TerminalColors,
     TerminalConfig, TerminalEvent, TerminalState, TerminalStatus, WorkingDirectory,
@@ -32,7 +33,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
-    Window, WindowAppearance, canvas, div, px,
+    Window, canvas, div, px,
 };
 
 /// The terminal's inner padding, set explicitly so ⌘-click can map a
@@ -164,7 +165,7 @@ impl TerminalView {
         let options = local_options(spec, settings);
         let config = TerminalConfig::default()
             .with_appearance(appearance(settings))
-            .with_colors(colors_for(window.appearance()));
+            .with_colors(colors_for(cx.theme().is_dark()));
         tracing::info!(program = ?spec.program, args = ?spec.args, cwd = ?spec.cwd, "starting terminal");
         let state = cx.new(|cx| TerminalState::local(options, config, window, cx));
         let events = cx.subscribe(&state, |this, state, event, cx| {
@@ -172,11 +173,17 @@ impl TerminalView {
         });
         // Redraw this view when a new frame arrives.
         let frames = cx.observe(&state, |_, _, cx| cx.notify());
-        // Follow the system's light or dark mode, live.
-        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            let colors = colors_for(window.appearance());
+        // Follow the app's light or dark look, live: the Appearance
+        // setting, or macOS's when it follows the system.
+        let mut dark = cx.theme().is_dark();
+        let appearance = cx.observe_global::<gpui_cn::Theme>(move |this, cx| {
+            let now = cx.theme().is_dark();
+            if now == dark {
+                return;
+            }
+            dark = now;
             this.state
-                .update(cx, |state, cx| state.set_colors(colors, cx));
+                .update(cx, |state, cx| state.set_colors(colors_for(now), cx));
         });
         Self {
             id: id.into(),
@@ -427,13 +434,12 @@ palette = 14=#1f9aa5
 palette = 15=#e8e8e8
 ";
 
-/// The terminal colors for a window appearance.
-fn colors_for(appearance: WindowAppearance) -> TerminalColors {
-    match appearance {
-        WindowAppearance::Light | WindowAppearance::VibrantLight => {
-            TerminalColors::from_ghostty_theme(LIGHT_THEME).unwrap_or_default()
-        }
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => TerminalColors::default(),
+/// The terminal colors for the app's light or dark look.
+fn colors_for(dark: bool) -> TerminalColors {
+    if dark {
+        TerminalColors::default()
+    } else {
+        TerminalColors::from_ghostty_theme(LIGHT_THEME).unwrap_or_default()
     }
 }
 
@@ -476,8 +482,8 @@ mod tests {
     fn the_light_theme_parses() {
         assert!(TerminalColors::from_ghostty_theme(LIGHT_THEME).is_ok());
         assert_ne!(
-            colors_for(WindowAppearance::Light),
-            colors_for(WindowAppearance::Dark)
+            colors_for(false),
+            colors_for(true)
         );
     }
 }
