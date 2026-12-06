@@ -1767,3 +1767,20 @@ Two of the larger changes from the UI review, approved by the user.
 - [ ] With System, switching macOS between light and dark switches the app, including an open file's editor.
 - [ ] The app launches in the chosen appearance.
 - [ ] Search finds settings in any section; clicking a section clears it.
+
+## Welcome window in two columns
+
+From the UI review, approved by the user. 780×500.
+
+- **Left** (280 px, the sidebar color): the app's icon (`assets/icon/AppIcon.svg`, drawn in color), "Anveg Code", the Claude Code version (or the not-found warning), and at the bottom the actions as a list with icons: Open Project… ⌘O, Open from GitHub…, Publish a Folder to GitHub….
+- **Right:** a search field (focused when the window opens), then **Windows** (closed windows with several projects; 3, or up to 10 while searching) and **Projects**.
+  - Each project has a two-letter badge tinted by its name, its name, and its folder with `~` (red, "(missing)", when gone). ✕ removes it from the list.
+  - Typing filters both lists by name or folder (the same matching as Switch Project). Enter opens the first project whose folder exists, or else the first window.
+  - With nothing recent: "Projects you open appear here."; with no match: "No recent projects match."
+
+**Verified (sandbox):** dark theme, six recent projects. The icon draws in color; typing "repo" left four projects; Enter opened api-server and closed the welcome window.
+
+**Manual checks (Mac)**
+- [ ] The welcome window (quit with no projects open, or close the last one) shows the icon and both columns, light and dark.
+- [ ] Typing filters at once; Enter opens the first match; ⌘W still closes the window.
+- [ ] A closed window with several projects is listed under Windows and reopens whole.
