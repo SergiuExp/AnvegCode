@@ -331,7 +331,9 @@ impl AppWindow {
             SwitcherEvent::Open { project, to } => {
                 cx.defer(move |cx| crate::windows::open_project_at(project, to, Some(from), cx))
             }
-            SwitcherEvent::ReopenWindow(id) => cx.defer(move |cx| crate::windows::reopen_window(id, cx)),
+            SwitcherEvent::ReopenWindow { window, front } => {
+                cx.defer(move |cx| crate::windows::reopen_window(window, Some(front), cx))
+            }
             SwitcherEvent::Dismiss => {}
         }
     }

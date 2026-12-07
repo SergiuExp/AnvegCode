@@ -28,8 +28,8 @@ pub enum SwitcherEvent {
     Show(Uuid),
     /// Open a project that isn't open.
     Open { project: Uuid, to: MoveTarget },
-    /// Reopen a closed window with all its projects.
-    ReopenWindow(Uuid),
+    /// Reopen a closed window with all its projects, `front` in front.
+    ReopenWindow { window: Uuid, front: Uuid },
     Dismiss,
 }
 
@@ -272,8 +272,10 @@ impl ProjectSwitcher {
                     vec![
                         Choice {
                             label: format!("Open the Whole Window ({} projects)", others.len() + 1),
-                            event: |_, o, _| match o {
-                                Offer::ReopenWindow { window, .. } => SwitcherEvent::ReopenWindow(*window),
+                            event: |p, o, _| match o {
+                                Offer::ReopenWindow { window, .. } => {
+                                    SwitcherEvent::ReopenWindow { window: *window, front: p }
+                                }
                                 _ => SwitcherEvent::Dismiss,
                             },
                         },

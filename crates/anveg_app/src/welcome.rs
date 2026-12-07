@@ -186,7 +186,7 @@ impl Welcome {
             Some(First::Project(id)) => {
                 cx.defer(move |cx| crate::windows::open_project(id, None, Vec::new(), cx))
             }
-            Some(First::Window(id)) => cx.defer(move |cx| crate::windows::reopen_window(id, cx)),
+            Some(First::Window(id)) => cx.defer(move |cx| crate::windows::reopen_window(id, None, cx)),
             None => {}
         }
     }
@@ -448,7 +448,7 @@ fn recent_window_row(id: Uuid, label: String, names: String, c: &Colors) -> gpui
         .rounded_md()
         .cursor_pointer()
         .hover(|el| el.bg(c.accent.opacity(0.5)))
-        .on_click(move |_, _, cx| crate::windows::reopen_window(id, cx))
+        .on_click(move |_, _, cx| crate::windows::reopen_window(id, None, cx))
         .child(
             div()
                 .size(px(30.))

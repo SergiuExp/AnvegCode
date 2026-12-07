@@ -159,7 +159,7 @@ fn install_actions(cx: &mut App) {
     });
     cx.on_action(|action: &OpenRecentWindow, cx| {
         let id = action.window;
-        cx.defer(move |cx| windows::reopen_window(id, cx));
+        cx.defer(move |cx| windows::reopen_window(id, None, cx));
     });
     cx.on_action(|_: &ClearRecent, cx| {
         let model = model(cx);

@@ -409,20 +409,23 @@ pub fn open_project_at(project_id: Uuid, to: MoveTarget, from: Option<Uuid>, cx:
 /// File ▸ Open Recent ▸ <closed window>: open it again in a new window
 /// with its tabs, their layout, its name and frame. A project that is open
 /// elsewhere stays where it is (and is shown when it was the only one).
-pub fn reopen_window(id: Uuid, cx: &mut App) {
+/// `front` is the project to show (the one picked in the project switcher);
+/// otherwise the tab that was shown when the window closed.
+pub fn reopen_window(id: Uuid, front: Option<Uuid>, cx: &mut App) {
     let model = model(cx);
     let Some(recent) = model.update(cx, |m, cx| m.take_recent_window(id, cx)) else {
         return;
     };
-    let shown = recent.projects.get(recent.active).map(|p| p.project_id);
+    let shown = front.or_else(|| recent.projects.get(recent.active).map(|p| p.project_id));
     let (known, open): (Vec<_>, Vec<_>) = recent
         .projects
         .into_iter()
         .filter(|p| model.read(cx).projects.get(p.project_id).is_some())
         .partition(|p| model.read(cx).window_for(p.project_id).is_none());
     if known.is_empty() {
-        if let Some(first) = open.first() {
-            show_project(first.project_id, cx);
+        let pick = shown.filter(|id| open.iter().any(|p| p.project_id == *id));
+        if let Some(id) = pick.or_else(|| open.first().map(|p| p.project_id)) {
+            show_project(id, cx);
         }
         return;
     }

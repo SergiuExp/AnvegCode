@@ -2127,3 +2127,20 @@ The owner asked that clicking a changed file show its changes, "ideally as if th
 - [ ] ⌄ goes to the second change, ⌃ wraps to the last.
 - [ ] Stage a hunk or edit the right side: the view stays where it is.
 - [ ] Switch to another tab and back: the diff stays where you left it.
+
+## Switch Project: the picked project comes to the front of a reopened window (owner's request, 2026-12-07)
+
+The owner searched for a project in Switch Project and chose "Open the Whole Window". The window came back with another of its projects in front, the tab that had been shown when it closed, so they had to click their project's tab.
+
+**Fix.** `windows::reopen_window` takes the project to put in front (`front`). The switcher's "Open the Whole Window" passes the project you picked (`SwitcherEvent::ReopenWindow { window, front }`). File ▸ Open Recent ▸ <window> and the Welcome window still pass none, so they bring the window back as it was. If every project of the closed window is already open elsewhere, the picked one is the one shown.
+
+The switcher's other choices already put the project in front, so they are unchanged: Open in This Window, Add to "…", Open Just This Project and New Window each add it as the active tab and bring its window forward.
+
+**Verified (sandbox, Xvfb).**
+- **Setup:** a closed window with api-server and newproj, newproj in front. The proj window was open.
+- **Steps:** Switch Project, typed "api", picked api-server, then Open the Whole Window (2 projects).
+- **Result:** the new window "api-server, newproj" opened with api-server's tab in front.
+
+**Manual checks (Mac)**
+- [ ] Close a window with two projects while the second is shown. In another window, use Switch Project to find the first one and choose Open the Whole Window: it opens with the first project in front.
+- [ ] File ▸ Open Recent ▸ that window: it comes back with the tab that was shown when it closed.
