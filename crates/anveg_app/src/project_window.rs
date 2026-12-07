@@ -274,6 +274,8 @@ pub struct ProjectWindow {
     pub toast: Option<SharedString>,
     toast_task: Option<Task<()>>,
     pub context_menu: Entity<MenuState>,
+    /// The editor and diff tabs' right-click menu (`tab_menu`).
+    pub doc_tab_menu: Entity<MenuState>,
     /// The “⋯” menus of the session bars: main pane, split pane.
     pub session_menus: [Entity<MenuState>; 2],
     /// Each session bar's width at its last paint (main pane, split pane),
@@ -327,6 +329,8 @@ impl ProjectWindow {
         subscriptions.push(cx.subscribe_in(&model, window, Self::on_model_event));
         let context_menu = cx.new(MenuState::new);
         subscriptions.push(cx.observe(&context_menu, |_, _, cx| cx.notify()));
+        let doc_tab_menu = cx.new(MenuState::new);
+        subscriptions.push(cx.observe(&doc_tab_menu, |_, _, cx| cx.notify()));
         let session_menus = [cx.new(MenuState::new), cx.new(MenuState::new)];
         for menu in &session_menus {
             subscriptions.push(cx.observe(menu, |_, _, cx| cx.notify()));
@@ -509,6 +513,7 @@ impl ProjectWindow {
             toast: None,
             toast_task: None,
             context_menu,
+            doc_tab_menu,
             session_menus,
             toolbar_widths: Default::default(),
             usage_panel: None,

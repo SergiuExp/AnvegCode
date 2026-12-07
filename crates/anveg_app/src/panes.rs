@@ -118,8 +118,8 @@ impl ProjectWindow {
                 key: self.docs[i].key.clone(),
                 title: title.clone().into(),
             };
-            strip = strip.child(
-                div()
+            let (menu_this, menu_key) = (cx.entity().downgrade(), self.docs[i].key.clone());
+            let tab = div()
                     .id(SharedString::from(format!("doc-tab-{i}")))
                     .flex()
                     .items_center()
@@ -145,7 +145,16 @@ impl ProjectWindow {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_doc(i, window, cx)
                             })),
-                    ),
+                    );
+            strip = strip.child(
+                gpui_cn::ContextMenu::new(SharedString::from(format!("doc-tab-menu-{i}")), &self.doc_tab_menu)
+                    .items(move |_, cx| {
+                        let Some(this) = menu_this.upgrade() else {
+                            return Vec::new();
+                        };
+                        this.read(cx).doc_tab_menu(&menu_key, &this)
+                    })
+                    .child(tab),
             );
         }
         let commands = self.render_command_buttons(cx);

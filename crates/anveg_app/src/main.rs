@@ -28,6 +28,7 @@ mod logging;
 mod merge_view;
 mod diff_tabs;
 mod rollback;
+mod tab_menu;
 mod tooltip_guard;
 mod menus;
 mod model;

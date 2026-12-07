@@ -91,6 +91,11 @@ gpui_kit::assets::icon_assets!(
         Rewind,
         BrushCleaning,
         MessageCircleQuestionMark,
+        // The editor and diff tabs' right-click menu.
+        SquareX,
+        ArrowLeftToLine,
+        ArrowRightToLine,
+        CopyX,
     ]
 );
 

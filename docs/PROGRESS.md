@@ -2182,3 +2182,50 @@ The owner asked for "a cool icon for rollback (and maybe other dropdown menu ele
 - [ ] Right-click a changed file in the Files tab: every row has an icon; Rollback… and Move to Trash… are red with red icons.
 - [ ] The same for a session, a project tab, New Session's ⌄ and the session bar's ⋯.
 - [ ] Light appearance: the icons are dark on the light menu.
+
+## Tab menu: close others, to the left or right, all (owner's request, 2026-12-07)
+
+The owner asked for tab management, "for example close to left, close to right, close all", for the editor tabs and the diff tabs.
+
+**How it works.** Right-click any document tab (a file, a git diff, a commit, a pull request, a CI run…) for this menu, with icons:
+- **Close**: the same as the tab's ×.
+- **Close Other Tabs**, greyed out with one tab.
+- **Close Tabs to the Left** / **Close Tabs to the Right**, greyed out at either end.
+- **Close All Diff Tabs**: git file diffs, commits and compares. Greyed out when there are none.
+- **Close All Tabs.**
+
+**Details**
+- **Only document tabs.** The Claude and Terminal tabs aren't document tabs, and none of these items touch them.
+- **Which tab is shown.** When the shown tab is among those closed and the right-clicked one stays, the right-clicked one is shown. For example, Close Other Tabs on README leaves README showing.
+- **Unsaved edits**:
+  - what autosave can save is saved first, and those tabs close straight away, as with ×;
+  - if one file has edits autosave can't save, the usual "Save changes to …?" question appears;
+  - if several do, one question lists them all, with Cancel, Don't Save and Save All.
+- **The split pane.** A tab shown in the split pane closes there too.
+
+**Code.** `tab_menu.rs`:
+- `pick(keys, at, which)` chooses the tabs;
+- `ProjectWindow::doc_tab_menu` builds the menu;
+- `close_docs` closes several tabs, with the one question.
+
+The tab strip wraps each document tab in a `ContextMenu` with its own `MenuState`. The four new icons are in `app_assets.rs`, and the bundled-icon test covers them.
+
+**Tests:** `tab_menu::tests`:
+- each choice around the middle tab of five (file, diff, file, diff…);
+- nothing to the left of the first tab or right of the last;
+- commits and compares count as diff tabs, a merge doesn't.
+
+**Verified (sandbox, Xvfb).** Tabs open: README.md, x.txt, x.txt (diff), y.txt, y.txt (diff).
+- **Close Tabs to the Right** on x.txt (diff): README.md, x.txt and x.txt (changes) were left, and the diff stayed shown.
+- **Close Other Tabs** on README.md, with the x.txt diff showing: only README.md was left, and it was shown. On the first tab, Close Tabs to the Left was greyed out.
+- **Close All Tabs with unsaved edits** (autosave off, x.txt and y.txt edited):
+  - the three clean tabs closed at once;
+  - "Save changes to 2 files?" listed x.txt and y.txt;
+  - Save All wrote both files, and every document tab closed.
+
+**Manual checks (Mac)**
+- [ ] Right-click a tab: the menu has the six items with icons; the right ones are greyed out on the first and last tab and with one tab.
+- [ ] Close Tabs to the Left / Right and Close Other Tabs close the right tabs; the right-clicked tab is shown afterwards.
+- [ ] Close All Diff Tabs closes git diffs and commits and leaves files open.
+- [ ] With autosave off and two files edited, Close All Tabs asks once; Cancel keeps both, Don't Save closes them without saving.
+- [ ] A tab shown in the split pane closes there too.
