@@ -7,6 +7,7 @@
 //! Every command runs with `GIT_TERMINAL_PROMPT=0`, so git never waits for
 //! a password.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -534,6 +535,74 @@ impl Git {
         let mut args = vec!["restore", "--"];
         args.extend_from_slice(paths);
         self.write(repo, &args).map(drop)
+    }
+
+    /// Rollback, as in IntelliJ: put `paths` (from
+    /// [`Status::rollback_paths`]) back as they are in the last commit,
+    /// staged and unstaged changes alike. Files added to git since are
+    /// unstaged but kept on disk; files not in git are not touched. A copy
+    /// of every file that is overwritten goes to the Trash first, in one
+    /// folder named after the repository (when `backup`; tests leave the
+    /// Trash alone).
+    pub fn rollback(&self, repo: &Path, paths: &[String], backup: bool) -> Result<RolledBack> {
+        let mut paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        if paths.is_empty() {
+            return Ok(RolledBack::default());
+        }
+        let head = self.has_head(repo);
+        // New in the index (not in the last commit): only unstaged, since
+        // restoring them from HEAD would delete them.
+        let added: HashSet<String> = if head {
+            let out = self.read_ok(
+                repo,
+                &["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD", "--"],
+            )?;
+            out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect()
+        } else {
+            paths.iter().map(|p| (*p).to_owned()).collect()
+        };
+        let (unstage, restore): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| added.contains(**p));
+
+        if !restore.is_empty() {
+            let name = repo
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repository".into());
+            if backup {
+                copy_files_to_trash(repo, &restore, &format!("Rollback of {name}"))?;
+            }
+            self.with_pathspecs(repo, &["restore", "--source=HEAD", "--staged", "--worktree"], &restore)?;
+        }
+        if !unstage.is_empty() {
+            if head {
+                self.with_pathspecs(repo, &["restore", "--staged"], &unstage)?;
+            } else {
+                self.with_pathspecs(repo, &["rm", "--cached", "-q", "--ignore-unmatch"], &unstage)?;
+            }
+        }
+        Ok(RolledBack {
+            restored: restore.len(),
+            unstaged: unstage.len(),
+        })
+    }
+
+    /// Run `git <args>` on `paths`, given on stdin (no length limit) and
+    /// taken literally (a `*` in a name is not a wildcard).
+    fn with_pathspecs(&self, repo: &Path, args: &[&str], paths: &[&str]) -> Result<()> {
+        let mut list = Vec::new();
+        for p in paths {
+            list.extend_from_slice(p.as_bytes());
+            list.push(0);
+        }
+        let cmd = self
+            .write_cmd(repo)
+            .arg("--literal-pathspecs")
+            .args(args.iter().copied())
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(list);
+        process::run(&cmd)?.check().map(drop)
     }
 
     // -----------------------------------------------------------------
@@ -1204,6 +1273,15 @@ impl StatusEntry {
     }
 }
 
+/// What [`Git::rollback`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RolledBack {
+    /// Files put back as in the last commit.
+    pub restored: usize,
+    /// New files taken out of git again (kept on disk).
+    pub unstaged: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub branch: BranchStatus,
@@ -1244,6 +1322,29 @@ impl Status {
             }
         }
         out
+    }
+
+    /// The paths Rollback takes back under `rel` (a file, a folder, "."
+    /// for the whole repository): every change, staged or not, and a
+    /// renamed file's old name. Not files outside git, and not conflicts
+    /// (those are resolved, or the merge aborted, in the Git tab).
+    pub fn rollback_paths(&self, rel: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in self.entries_under(rel) {
+            if matches!(e.section, Section::Untracked | Section::Conflicts) {
+                continue;
+            }
+            out.push(e.path.clone());
+            out.extend(e.orig_path.clone());
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// How many conflicted files are under `rel`.
+    pub fn conflicts_under(&self, rel: &str) -> usize {
+        self.entries_under(rel).filter(|e| e.section == Section::Conflicts).count()
     }
 
     /// The change a folder is coloured by: the most pressing one under it
@@ -1686,6 +1787,35 @@ pub fn copy_to_trash(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Copy the files among `rels` (relative to `repo`) into one folder named
+/// `name`, keeping their folders, and move it to the Trash, so a rollback
+/// can be undone from Finder. Missing files and folders are skipped; with
+/// nothing to copy, nothing goes to the Trash.
+pub fn copy_files_to_trash(repo: &Path, rels: &[&str], name: &str) -> Result<()> {
+    let temp = tempfile::Builder::new()
+        .prefix("anveg-rollback-")
+        .tempdir()
+        .context("could not make a temporary folder")?;
+    let top = temp.path().join(name);
+    let mut copied = 0;
+    for rel in rels {
+        let src = repo.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = top.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
+        }
+        std::fs::copy(&src, &dst).with_context(|| format!("could not copy {}", src.display()))?;
+        copied += 1;
+    }
+    if copied > 0 {
+        trash::delete(&top).context("could not move the copies to the Trash")?;
+    }
+    Ok(())
+}
+
 /// After `git pull --autostash`: whether putting the saved changes back
 /// clashed with the update (git still exits 0; the files are conflicted
 /// and the changes stay in the stash).
@@ -2009,6 +2139,62 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         assert_eq!(s.entries[2].section, Section::Conflicts);
         assert_eq!(s.entries[3].change, Change::Untracked);
         assert_eq!(s.file_change("conflict.rs"), Some(Change::Conflicted));
+    }
+
+    #[test]
+    fn rollback_puts_back_the_last_commit_and_keeps_new_files() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "echo a > a.txt && mkdir d && echo b > d/b.txt && echo w > 'w*.txt' && echo k > keep.txt && \
+             git add . && git commit -qm init && \
+             echo staged >> a.txt && git add a.txt && echo unstaged >> a.txt && \
+             git mv d/b.txt d/c.txt && rm 'w*.txt' && \
+             echo n > new.txt && git add new.txt && echo u > untracked.txt && \
+             echo k2 >> keep.txt",
+        )?;
+        let status = git.status(&dir)?;
+        // A folder: only what is under it, with the rename's old name.
+        assert_eq!(status.rollback_paths("d"), vec!["d/b.txt".to_owned(), "d/c.txt".to_owned()]);
+        let one = git.rollback(&dir, &["keep.txt".to_owned()], false)?;
+        assert_eq!(one, RolledBack { restored: 1, unstaged: 0 });
+        assert_eq!(std::fs::read_to_string(dir.join("keep.txt"))?, "k\n");
+
+        let status = git.status(&dir)?;
+        let all = status.rollback_paths(".");
+        assert!(!all.iter().any(|p| p == "untracked.txt"));
+        let done = git.rollback(&dir, &all, false)?;
+        // a.txt, d/b.txt, w*.txt back; d/c.txt and new.txt unstaged.
+        assert_eq!(done, RolledBack { restored: 3, unstaged: 2 });
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "a\n");
+        assert_eq!(std::fs::read_to_string(dir.join("w*.txt"))?, "w\n");
+        assert!(dir.join("d/b.txt").is_file());
+        // New files stay on disk, outside git; untracked ones are untouched.
+        let after = git.status(&dir)?;
+        let mut left: Vec<(&str, Section)> = after.entries.iter().map(|e| (e.path.as_str(), e.section)).collect();
+        left.sort_by(|a, b| a.0.cmp(b.0));
+        assert_eq!(
+            left,
+            vec![
+                ("d/c.txt", Section::Untracked),
+                ("new.txt", Section::Untracked),
+                ("untracked.txt", Section::Untracked),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_before_the_first_commit_unstages() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(&dir, "echo a > 'a b.txt' && git add .")?;
+        let all = git.status(&dir)?.rollback_paths(".");
+        assert_eq!(git.rollback(&dir, &all, false)?, RolledBack { restored: 0, unstaged: 1 });
+        assert!(dir.join("a b.txt").is_file());
+        assert!(git.status(&dir)?.entries.iter().all(|e| e.section == Section::Untracked));
+        Ok(())
     }
 
     #[test]

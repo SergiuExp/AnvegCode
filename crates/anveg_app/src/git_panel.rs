@@ -904,6 +904,29 @@ impl GitPanel {
         cx.emit(WorkspaceEvent::Prompt(prompt));
     }
 
+    fn rollback_plan(&self, cx: &App) -> Option<crate::rollback::Plan> {
+        let root = self.repo_root(cx)?;
+        Some(crate::rollback::Plan::repo(self.store.read(cx), &root))
+    }
+
+    fn can_rollback(&self, cx: &App) -> bool {
+        self.rollback_plan(cx).is_some_and(|p| !p.is_empty())
+    }
+
+    /// Rollback…: every change in the shown repository, after asking.
+    fn rollback_all(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.rollback_plan(cx) else {
+            return;
+        };
+        let name = plan
+            .targets
+            .first()
+            .and_then(|t| t.repo.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::rollback::confirm(plan, name, cx);
+    }
+
     /// Put `text` in the message field (not as typing: the draft is
     /// saved separately).
     fn fill_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2359,6 +2382,18 @@ impl GitPanel {
             .px_2()
             .pt_1()
             .child(div().flex_1().text_xs().text_color(c.muted_foreground).child("Changed files"))
+            .when(self.can_rollback(cx), |el| {
+                el.child(
+                    Button::new("changes-rollback")
+                        .ghost()
+                        .size(ButtonSize::Xs)
+                        .icon(Icon::from(IconName::Undo2))
+                        .tooltip("Rollback… Put every changed file back as in the last commit")
+                        .disabled(self.busy.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.rollback_all(cx))),
+                )
+                .child(div().w(px(1.)).h(px(14.)).mx_1().bg(c.border))
+            })
             .when(tree, |el| {
                 el.child(
                     Button::new("changes-expand")

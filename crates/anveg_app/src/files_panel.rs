@@ -412,6 +412,18 @@ impl FilesPanel {
         Some((root, if rel.is_empty() { ".".into() } else { rel }))
     }
 
+    /// Rollback…: put the file, or what changed under the folder, back as
+    /// in the last commit (after asking).
+    fn rollback(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let plan = crate::rollback::Plan::of(self.store.read(cx), &path);
+        let what = if self.roots.contains(&path) {
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            self.relative(&path)
+        };
+        crate::rollback::confirm(plan, what, cx);
+    }
+
     /// File ▸ Add to Git: stage the file, or a folder's new and changed
     /// files. An ignored path asks first, naming the rule.
     fn add_to_git(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -655,13 +667,28 @@ impl FilesPanel {
                 None => Some("Add to Git"),
             }
         };
-        if let Some(label) = label {
+        let rollback = !crate::rollback::Plan::of(self.store.read(cx), &path).is_empty();
+        if label.is_some() || rollback {
             entries.push(MenuEntry::Separator);
+        }
+        if let Some(label) = label {
             let p = path.clone();
             entries.push(item(
                 "add-to-git",
                 label,
                 Box::new(move |this, cx| this.add_to_git(p.clone(), cx)),
+            ));
+        }
+        // Only when there are changes to take back under it.
+        if rollback {
+            let p = path.clone();
+            let weak = this.downgrade();
+            entries.push(MenuEntry::Item(
+                CnMenuItem::new("rollback", "Rollback…".to_owned())
+                    .destructive()
+                    .on_select(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.rollback(p.clone(), cx));
+                    }),
             ));
         }
         entries.push(MenuEntry::Separator);

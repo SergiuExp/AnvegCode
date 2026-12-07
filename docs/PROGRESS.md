@@ -1951,3 +1951,42 @@ So the problem is not removal alone: the button has to ask for its tooltip again
 - [ ] Hover a toolbar button until its tooltip shows, click it, keep still: no tooltip. Move off and back: the tooltip shows.
 - [ ] Close a doc tab with its × after its tooltip showed: no tooltip is left behind.
 - [ ] Commit Merge / Continue in the merge in progress bar: no tooltip is left after the bar closes.
+
+## Rollback for a file, a folder or the whole project (owner's request, 2026-12-07)
+
+The owner asked for git rollback: for each modified file in the Files tab, for folders that contain changes, and for the entire project. It works as IntelliJ IDEA's Rollback does.
+
+**What it does (`Git::rollback` in anveg_core).**
+- It puts files back as they are in the last commit, throwing away staged and unstaged changes alike: `git restore --source=HEAD --staged --worktree`.
+- Files added to git since the last commit (`git diff --cached --diff-filter=A HEAD`) are only unstaged (`git restore --staged`) and stay on disk. Restoring them from HEAD would delete them. This is IntelliJ's default too.
+- Before the first commit, everything is new, so everything is unstaged (`git rm --cached`).
+- A renamed file goes back to its old name; the new name is kept as a file outside git.
+- It leaves alone files not in git (Untracked) and conflicts. A conflict is resolved, or the merge aborted, in the Git tab; the prompt says how many it leaves.
+- Paths go to git on stdin (`--pathspec-from-file`) with `--literal-pathspecs`, so there is no limit on how many and a `*` in a name is not a wildcard.
+- Undo: first, a copy of every file it overwrites goes to the Trash, in one folder "Rollback of <repository>" with the subfolders kept.
+
+**Where it is.**
+- **Files tab, right-click.** Rollback… (red) is on a changed file, on a folder with changes inside, and on a project folder. It only shows when there is something to roll back. A folder also covers every repository inside it.
+- **Git tab.** A ↶ button above the changed files rolls back everything in the repository shown.
+- **The prompt** names the file, or lists up to 8 paths and counts the rest. It says that new files are kept, that files not in git are left alone and that copies go to the Trash. Rollback is the red button.
+- When it is done, a toast says what happened, e.g. "Rolled back 2 files and unstaged 1 file (kept on disk). Copies are in the Trash." An error is shown in a dialog, and the status is refreshed either way.
+
+**Tests:**
+- `rollback_puts_back_the_last_commit_and_keeps_new_files`: a staged and further-edited file, a rename, a deleted file with `*` in its name, a staged new file and an untracked file; first one file, then everything.
+- `rollback_before_the_first_commit_unstages`.
+- The prompt's text and the toast: `rollback::tests`.
+
+**Verified (sandbox, Xvfb)**, on a repository with README.md and docs/guide.md edited, src/lib.rs edited and staged, src/util/mod.rs edited, src/new.rs added and src/scratch.txt not in git:
+- Right-click src ▸ Rollback…: "Rollback 3 files in src?" listing lib.rs, new.rs and util/mod.rs. After Rollback, lib.rs and mod.rs were as committed, new.rs and scratch.txt were untracked and kept, and "Rollback of repo2/src/{lib.rs,util/mod.rs}" was in the Trash.
+- Right-click README.md: "Rollback README.md?". The text for one file was then reworded to name it (checked by a test, not on screen).
+- The Git tab's ↶: its tooltip shows, then "Rollback 2 files in repo2?" listed both. After Rollback only the two untracked files were left, the button went away, and no tooltip was left behind.
+- The project folder's menu had no Rollback… while only files not in git were changed, and had it once src/lib.rs was edited.
+- Seen once: an edit made from outside the app straight after a rollback didn't show in the Files tab until the next change. A repeat, editing right after rolling back a file, showed at once. This looks like the Linux file watcher, not rollback.
+
+**Manual checks (Mac)**
+- [ ] Edit a file, stage part of it and edit it again; right-click it in Files ▸ Rollback…: it matches the last commit, and nothing is left under Staged or Changes.
+- [ ] Rollback a folder with an added (staged) new file: the file stays on disk, as untracked.
+- [ ] Finder ▸ Trash has "Rollback of <repo>" with the overwritten files in their folders. Put Back brings them back.
+- [ ] Right-click the project folder ▸ Rollback…: everything is rolled back except untracked files and conflicts.
+- [ ] Git tab ↶: the same, for the repository shown.
+- [ ] An open editor tab of a rolled-back file shows the committed text.
