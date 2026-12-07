@@ -312,6 +312,22 @@ impl Git {
         Ok(out.stdout_str().lines().filter(|l| l.starts_with("add ")).count())
     }
 
+    /// Mark a conflicted file resolved with what is on disk now (a deleted
+    /// file is resolved as deleted).
+    pub fn resolve(&self, repo: &Path, path: &str) -> Result<()> {
+        self.write(repo, &["add", "-A", "--", path]).map(drop)
+    }
+
+    /// What left a file conflicted: a merge, rebase, cherry-pick or revert
+    /// in progress, or else changes put back from a stash (`stash pop`,
+    /// or Update Project keeping your changes).
+    pub fn conflict_op(&self, repo: &Path) -> ConflictOp {
+        match self.git_dir(repo) {
+            Ok(dir) => ConflictOp::of_git_dir(&dir),
+            Err(_) => ConflictOp::Merge,
+        }
+    }
+
     /// Stage `paths` even though `.gitignore` ignores them (`git add -f`).
     pub fn stage_force(&self, repo: &Path, paths: &[&str]) -> Result<()> {
         let mut args = vec!["add", "-f", "--"];
@@ -842,9 +858,59 @@ pub enum PullMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetworkOp {
     Fetch,
-    Pull { mode: PullMode },
+    /// `autostash`: save uncommitted changes first and put them back
+    /// afterwards (`git pull --autostash`).
+    Pull { mode: PullMode, autostash: bool },
     /// `set_upstream`: the remote to publish the branch to.
     Push { set_upstream: Option<String> },
+}
+
+/// What left files conflicted, and so which index stage is yours: git
+/// keeps the common ancestor in stage 1, "ours" in 2 and "theirs" in 3,
+/// but in a rebase "ours" is the branch being rebased onto, and when a
+/// stash is put back "ours" is the code you just updated to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictOp {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    Stash,
+}
+
+impl ConflictOp {
+    pub fn of_git_dir(dir: &Path) -> Self {
+        if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply").is_dir() {
+            Self::Rebase
+        } else if dir.join("MERGE_HEAD").is_file() {
+            Self::Merge
+        } else if dir.join("CHERRY_PICK_HEAD").is_file() {
+            Self::CherryPick
+        } else if dir.join("REVERT_HEAD").is_file() {
+            Self::Revert
+        } else {
+            Self::Stash
+        }
+    }
+
+    /// The index stage that holds your version (the other one is 2 or 3).
+    pub fn yours_stage(self) -> u8 {
+        match self {
+            Self::Merge | Self::CherryPick | Self::Revert => 2,
+            Self::Rebase | Self::Stash => 3,
+        }
+    }
+
+    /// Short names for your version and the other one.
+    pub fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Merge => ("Yours", "Theirs (being merged in)"),
+            Self::Rebase => ("Yours (your commit)", "Theirs (rebasing onto)"),
+            Self::CherryPick => ("Yours", "Theirs (cherry-picked commit)"),
+            Self::Revert => ("Yours", "Theirs (the revert)"),
+            Self::Stash => ("Your changes", "Theirs (the update)"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1473,12 +1539,19 @@ pub fn copy_to_trash(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// After `git pull --autostash`: whether putting the saved changes back
+/// clashed with the update (git still exits 0; the files are conflicted
+/// and the changes stay in the stash).
+pub fn autostash_clashed(message: &str) -> bool {
+    message.to_lowercase().contains("applying autostash resulted in conflicts")
+}
+
 /// The arguments of a network command (`git` excluded; `--progress` is
 /// added when it runs).
 pub fn network_args(op: &NetworkOp) -> Vec<String> {
     match op {
         NetworkOp::Fetch => vec!["fetch".into(), "--all".into(), "--prune".into()],
-        NetworkOp::Pull { mode } => {
+        NetworkOp::Pull { mode, autostash } => {
             let mut a = vec!["pull".to_owned()];
             a.push(
                 match mode {
@@ -1488,6 +1561,9 @@ pub fn network_args(op: &NetworkOp) -> Vec<String> {
                 }
                 .into(),
             );
+            if *autostash {
+                a.push("--autostash".into());
+            }
             a
         }
         NetworkOp::Push { set_upstream } => match set_upstream {
@@ -1901,6 +1977,32 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         assert!(git.git_dir(&dir)?.ends_with(".git"));
         let wt = git.worktrees(&dir)?;
         assert_eq!(wt[0].branch.as_deref(), Some("main"));
+        Ok(())
+    }
+
+    #[test]
+    fn pull_arguments_and_autostash_clash() {
+        let pull = |mode, autostash| network_args(&NetworkOp::Pull { mode, autostash });
+        assert_eq!(pull(PullMode::FastForwardOnly, false), ["pull", "--ff-only"]);
+        assert_eq!(pull(PullMode::Rebase, true), ["pull", "--rebase", "--autostash"]);
+        assert!(autostash_clashed(
+            "Fast-forward\nApplying autostash resulted in conflicts.\nYour changes are safe in the stash."
+        ));
+        assert!(!autostash_clashed("Created autostash: 3fdc294\nApplied autostash."));
+    }
+
+    #[test]
+    fn which_conflict_operation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        assert_eq!(ConflictOp::of_git_dir(d), ConflictOp::Stash);
+        assert_eq!(ConflictOp::Stash.yours_stage(), 3);
+        std::fs::write(d.join("MERGE_HEAD"), "x")?;
+        assert_eq!(ConflictOp::of_git_dir(d), ConflictOp::Merge);
+        assert_eq!(ConflictOp::Merge.yours_stage(), 2);
+        std::fs::create_dir(d.join("rebase-merge"))?;
+        assert_eq!(ConflictOp::of_git_dir(d), ConflictOp::Rebase);
+        assert_eq!(ConflictOp::Rebase.yours_stage(), 3);
         Ok(())
     }
 

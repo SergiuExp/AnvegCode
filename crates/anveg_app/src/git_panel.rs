@@ -415,6 +415,36 @@ fn matters(path: &Path, git_dir: &Path) -> bool {
     }
 }
 
+/// After Update Project: your kept changes and the update changed the same
+/// lines.
+fn clash_prompt(panel: gpui_kit::WeakEntity<GitPanel>, repo: PathBuf, files: Vec<String>) -> Prompt {
+    let n = files.len();
+    let list = files
+        .iter()
+        .take(5)
+        .map(|f| format!("• {f}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let more = if n > 5 { format!("\n…and {} more", n - 5) } else { String::new() };
+    let first = files.first().cloned().unwrap_or_default();
+    Prompt::new(
+        "Updated, but some of your changes clash",
+        format!(
+            "The project is up to date and your uncommitted changes are back, except where you and the update changed the same lines, in {}:\n{list}{more}\n\nThey are under Conflicts in Git ▸ Changes; click one to merge it. Git also kept a copy of your changes in Stash.",
+            if n == 1 { "this file".to_owned() } else { format!("{n} files") }
+        ),
+    )
+    .button("Later", ButtonStyle::Outline, |_, _, _| Ok(()))
+    .button("Merge…", ButtonStyle::Primary, move |_, _, cx| {
+        let key = DocKey::Merge {
+            repo: repo.clone(),
+            path: first.clone(),
+        };
+        let _ = panel.update(cx, |_, cx| cx.emit(WorkspaceEvent::OpenDoc(key)));
+        Ok(())
+    })
+}
+
 // ---------------------------------------------------------------------
 // The panel
 // ---------------------------------------------------------------------
@@ -781,11 +811,10 @@ impl GitPanel {
             Section::Untracked => DiffKind::Untracked,
             Section::Changes => DiffKind::Unstaged,
             Section::Conflicts => {
-                cx.emit(WorkspaceEvent::OpenFile {
-                    path: repo.join(&entry.path),
-                    line: None,
-                    column: None,
-                });
+                cx.emit(WorkspaceEvent::OpenDoc(DocKey::Merge {
+                    repo,
+                    path: entry.path.clone(),
+                }));
                 return;
             }
         };
@@ -1052,6 +1081,7 @@ impl GitPanel {
         let op = if has_upstream {
             NetworkOp::Pull {
                 mode: model(cx).read(cx).settings.pull_mode,
+                autostash: model(cx).read(cx).settings.pull_autostash,
             }
         } else {
             NetworkOp::Fetch
@@ -1120,7 +1150,21 @@ impl GitPanel {
         });
         let root = repo.root.clone();
         let task = cx.background_spawn(async move {
-            git_activity::run_logged(&git, &root, &op, &cancel, Some(progress))
+            let (result, entry) = git_activity::run_logged(&git, &root, &op, &cancel, Some(progress));
+            // Update Project kept local changes, but putting them back
+            // clashed: the conflicted files, to merge.
+            let clashed = match &result {
+                Ok(message) if anveg_core::git::autostash_clashed(message) => git
+                    .status(&root)
+                    .map(|s| {
+                        s.section(anveg_core::git::Section::Conflicts)
+                            .map(|e| e.path.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            (result, entry, clashed, root)
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Some(line) = rx.next().await {
@@ -1133,12 +1177,15 @@ impl GitPanel {
             }
         }));
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let (result, entry) = task.await;
+            let (result, entry, clashed, root) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.network = None;
                 let summary = activity_summary(&entry);
                 this.store.update(cx, |s, cx| s.add_activity(entry, cx));
                 match result {
+                    Ok(_) if !clashed.is_empty() => {
+                        cx.emit(WorkspaceEvent::Prompt(clash_prompt(cx.entity().downgrade(), root, clashed)))
+                    }
                     Ok(_) => cx.emit(WorkspaceEvent::Toast(
                         format!("{done}: {summary}. See Git ▸ Activity.").into(),
                     )),

@@ -24,6 +24,7 @@ mod image_view;
 mod languages;
 mod lsp_manager;
 mod logging;
+mod merge_view;
 mod menus;
 mod model;
 mod commands_view;

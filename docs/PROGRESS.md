@@ -1822,3 +1822,56 @@ From the UI review, approved by the user. Before, the bottom strip was the close
 - [ ] Branch, running, needs input and the log line each do what they say; Logs and Notes toggle, as do ⌥⌘L and ⌘⌥N.
 - [ ] A failed push shows its line in red in the bar.
 - [ ] A project with no git repository shows no branch, and the rest still lines up.
+
+## Update Project keeps your changes, and a three-pane merge (owner's request, 2026-12-07)
+
+The owner couldn't update a project because of local changes, and asked for it to work like IntelliJ IDEA, plus IntelliJ's three-pane merge window.
+
+**Update Project keeps uncommitted changes.**
+- Pull now runs `git pull --autostash`: git saves your changes, pulls, then puts them back. This works with all three pull modes (fast-forward only, merge, rebase).
+- Settings ▸ Git ▸ **Keep my changes when updating** turns it off. It is on by default (`Settings::pull_autostash`).
+- When putting the changes back clashes with the update, git still exits 0. It prints "Applying autostash resulted in conflicts", leaves the files conflicted, and keeps the changes in the stash. The panel spots that line (`git::autostash_clashed`) and lists the conflicted files in a prompt with **Merge…**, which opens the first of them.
+
+**The three-pane merge (`merge_view.rs`, `DocKey::Merge`).** Clicking a file under Conflicts opens it as a tab; before, it opened the file with its `<<<<<<<` markers. The tab is not restored after a restart.
+- **Yours on the left, the result in the middle (editable), theirs on the right.** Which index stage is "yours" depends on what is in progress (`git::ConflictOp`, read from the git directory):
+  - merge, cherry-pick or revert: stage 2;
+  - rebase: stage 3, since git's "ours" is the branch being rebased onto;
+  - changes put back from a stash (Update Project or Stash ▸ Pop): stage 3, labelled "Your changes" against "Theirs (the update)".
+- **The model (`anveg_core::merge3`).** Diffs base→yours and base→theirs, grouped where they overlap or touch, as git does.
+  - A change only one side made, or the same change on both, merges by itself: the result starts with those applied, and the header says "N changes merged automatically".
+  - Different changes to the same lines are conflicts. They are red, and the result keeps the ancestor's lines until you choose.
+  - A test checks 400 random three-way merges against `git merge-file`: the same conflicts, and the same text where git merges cleanly. A one-off run of 3,000 cases also agreed fully.
+- **Per change**, in the strips between the panes:
+  - **»** (take yours) and **«** (take theirs). On a conflict already settled from the other side, the button adds this side's lines below.
+  - **×** leaves that side out.
+  - Typing in the result moves the changes' ranges along (`merge3::follow_edit`).
+  - The three panes scroll together, and bands link each change across the strips.
+  - The header has "N of M conflicts left" and ↑/↓ to step through the changes.
+- **Finishing:**
+  - **Apply** writes the result (keeping CRLF line endings) and marks the file resolved (`git add -A`). After a stash it is then unstaged again, so it is an ordinary change as before the update. If conflicts or conflict markers remain, it asks first.
+  - **Use Yours** / **Use Theirs** take one whole version.
+  - **Cancel** asks first if anything was changed.
+  - Then a toast says what is next: "Commit to finish the merge", or `git rebase --continue` for a rebase. After Update Project, once nothing is left, a prompt offers to drop git's saved copy ("autostash") or keep it.
+- **Binary files, and files deleted on one side**, get "Use Yours (N bytes)" / "Use Theirs (deleted)" instead. Choosing deleted removes the file and stages the deletion.
+- **Not done:**
+  - Undo (⌘Z) in the result undoes the text but not the » / « / × choices.
+  - No highlights inside a changed line, as the split diff has.
+  - No "merge in progress" bar with Abort or Continue.
+
+**Verified (sandbox, Xvfb):**
+- **A merge with two conflicts and four one-sided changes** showed "4 changes merged automatically · 2 of 2 conflicts left".
+  - » on the first conflict and « on the second gave "All 2 conflicts resolved"; « again added theirs below.
+  - Editing the result by keyboard kept the ranges in place.
+  - Apply wrote the file, staged it and showed "server.rs resolved: no conflicts left. Commit to finish the merge."
+- **Update Project with a README edited on both sides** (and an untracked file):
+  - Pull with `--ff-only --autostash`; the prompt listed README.md, and Merge… opened it as "Your changes" against "Theirs (the update)".
+  - » then Apply left README.md as an unstaged change; Drop the Copy removed the autostash.
+- **A modify/delete conflict:** Use Theirs (deleted) deleted the file and staged the deletion.
+- **Light theme:** checked, along with ↓ stepping through the changes.
+
+**Manual checks (Mac)**
+- [ ] With an edited file that the update also changes, Update Project brings the update in and keeps your edit; Git ▸ Stash is empty afterwards.
+- [ ] Where both changed the same lines, the prompt lists the files and Merge… opens the three panes; Apply, then Drop the Copy.
+- [ ] A merge with conflicts (`git merge` in the Terminal tab): click the file under Conflicts, use » « ×, type in the middle, Apply, then Commit.
+- [ ] Scroll any pane: the other two follow. The » « × buttons stay level with their change.
+- [ ] Settings ▸ Git ▸ Keep my changes when updating off: Update Project fails as before with "Uncommitted changes are in the way."

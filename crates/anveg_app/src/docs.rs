@@ -17,6 +17,7 @@ use crate::commands_view::CommandsView;
 use crate::publish_view::PublishView;
 use crate::session_buttons_view::SessionButtonsView;
 use crate::diff_view::{DiffSource, DiffView};
+use crate::merge_view::MergeView;
 use crate::split_diff_view::SplitDiffView;
 use crate::editor_view::EditorView;
 use crate::image_view::ImageView;
@@ -31,6 +32,7 @@ pub enum DocView {
     Image(Entity<ImageView>),
     Diff(Entity<DiffView>),
     SplitDiff(Entity<SplitDiffView>),
+    Merge(Entity<MergeView>),
     Pr(Entity<PrView>),
     Run(Entity<RunView>),
     Log(Entity<LogView>),
@@ -57,6 +59,7 @@ impl DocView {
             Self::Image(v) => v.read(cx).focus_handle(cx),
             Self::Diff(v) => v.read(cx).focus_handle(cx),
             Self::SplitDiff(v) => v.read(cx).focus_handle(cx),
+            Self::Merge(v) => v.read(cx).focus_handle(cx),
             Self::Pr(v) => v.read(cx).focus_handle(cx),
             Self::Run(v) => v.read(cx).focus_handle(cx),
             Self::Log(v) => v.read(cx).focus_handle(cx),
@@ -74,6 +77,7 @@ impl DocView {
             Self::Image(v) => v.clone().into_any_element(),
             Self::Diff(v) => v.clone().into_any_element(),
             Self::SplitDiff(v) => v.clone().into_any_element(),
+            Self::Merge(v) => v.clone().into_any_element(),
             Self::Pr(v) => v.clone().into_any_element(),
             Self::Run(v) => v.clone().into_any_element(),
             Self::Log(v) => v.clone().into_any_element(),
@@ -123,6 +127,7 @@ impl DocTab {
                 d.read(cx).title()
             }
             (Some(DocView::SplitDiff(d)), _) => d.read(cx).title(),
+            (Some(DocView::Merge(m)), _) => m.read(cx).title(),
             (Some(DocView::Activity(a)), _) => a.read(cx).title(),
             (_, key) => key_title(key),
         }
@@ -158,6 +163,9 @@ pub fn key_title(key: &DocKey) -> String {
         DocKey::ActivityDetails { title, .. } => title.clone(),
         DocKey::SessionButtons => "Session Buttons".into(),
         DocKey::Compare { path } => format!("{} ↔ disk", file_name(path)),
+        DocKey::Merge { path, .. } => {
+            format!("{} (merge)", path.rsplit('/').next().unwrap_or(path))
+        }
     }
 }
 
@@ -247,6 +255,10 @@ impl ProjectWindow {
                     DocView::Diff(cx.new(|cx| DiffView::new(source, window, cx)))
                 }
             }
+            DocKey::Merge { repo, path } => {
+                let (repo, path) = (repo.clone(), path.clone());
+                DocView::Merge(cx.new(|cx| MergeView::new(repo, path, window, cx)))
+            }
             DocKey::Commit { repo, sha, .. } => {
                 let source = DiffSource::Commit {
                     repo: repo.clone(),
@@ -332,6 +344,7 @@ impl ProjectWindow {
             DocView::Image(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::Diff(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::SplitDiff(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
+            DocView::Merge(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::Pr(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::Run(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::Log(v) => cx.subscribe_in(v, window, Self::on_workspace_event),

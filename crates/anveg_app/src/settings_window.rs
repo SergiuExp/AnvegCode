@@ -712,6 +712,12 @@ impl SettingsWindow {
             ),
             row(
                 Page::Git,
+                "Keep my changes when updating",
+                Some("Update Project saves your uncommitted changes, pulls, then puts them back. If they clash with the update, the files show under Conflicts, ready to merge, and a copy stays in Stash. Off: Git refuses to pull over changed files."),
+                self.switch("s-autostash", s.pull_autostash, |s, v| s.pull_autostash = v, cx),
+            ),
+            row(
+                Page::Git,
                 "Tip for long first lines",
                 Some("A grey note under the commit message when its first line is over 72 characters, which GitHub shortens with “…”. It never stops a commit."),
                 self.switch("s-subject-hint", s.commit_subject_hint, |s, v| s.commit_subject_hint = v, cx),

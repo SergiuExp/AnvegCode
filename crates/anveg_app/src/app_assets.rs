@@ -64,6 +64,10 @@ gpui_kit::assets::icon_assets!(
         Funnel,
         // The project switcher's button.
         Folders,
+        // The three-pane merge (take yours » / « take theirs, its header).
+        ChevronsRight,
+        ChevronsLeft,
+        GitMergeConflict,
     ]
 );
 

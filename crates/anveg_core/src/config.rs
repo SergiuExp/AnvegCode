@@ -67,6 +67,9 @@ pub struct Settings {
     pub lsp_servers: BTreeMap<String, String>,
     /// Phase 5: how Pull integrates (fast-forward only by default).
     pub pull_mode: PullMode,
+    /// Update Project keeps uncommitted changes: saved before the pull and
+    /// put back after (`--autostash`), as IntelliJ IDEA does.
+    pub pull_autostash: bool,
     /// Session toolbar: read model, effort and context from Claude Code's
     /// status line (the user's own status line still shows). Off: an
     /// estimate from the transcript.
@@ -204,6 +207,7 @@ impl Default for Settings {
             editor: EditorPrefs::default(),
             lsp_servers: default_lsp_servers(),
             pull_mode: PullMode::default(),
+            pull_autostash: true,
             session_status_line: true,
             session_buttons: Vec::new(),
             finish_sound: FinishSound::default(),
@@ -488,6 +492,12 @@ pub enum DocKey {
     CreatePullRequest {
         repo: PathBuf,
     },
+    /// The three-pane merge of a conflicted file (not restored: the
+    /// conflict may be gone after a restart).
+    Merge {
+        repo: PathBuf,
+        path: String,
+    },
     /// The unsaved buffer of `path` against the file on disk. Not saved
     /// in `state.json` (the buffer is gone after a restart).
     Compare {
@@ -500,7 +510,10 @@ impl DocKey {
     pub fn restorable(&self) -> bool {
         !matches!(
             self,
-            Self::Compare { .. } | Self::ActivityDetails { .. } | Self::PublishToGitHub
+            Self::Compare { .. }
+                | Self::ActivityDetails { .. }
+                | Self::PublishToGitHub
+                | Self::Merge { .. }
         )
     }
 }
@@ -743,6 +756,7 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"editor":{"soft_wrap":true}}"#).unwrap_or_default();
         assert!(old.editor.soft_wrap && old.editor.autosave);
         assert_eq!(s.pull_mode, PullMode::FastForwardOnly);
+        assert!(s.pull_autostash && old.pull_autostash);
         assert_eq!(
             s.lsp_command("typescript"),
             Some(vec![

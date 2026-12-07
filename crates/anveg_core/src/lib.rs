@@ -19,6 +19,7 @@ pub mod op_log;
 pub mod github_publish;
 pub mod images;
 pub mod launcher;
+pub mod merge3;
 pub mod notes;
 pub mod path_tree;
 pub mod paths;

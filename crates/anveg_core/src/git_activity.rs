@@ -522,7 +522,7 @@ mod tests {
         let (result, e) = run_logged(
             &git,
             &b,
-            &NetworkOp::Pull { mode: crate::git::PullMode::FastForwardOnly },
+            &NetworkOp::Pull { mode: crate::git::PullMode::FastForwardOnly, autostash: false },
             &CancelToken::new(),
             None,
         );
