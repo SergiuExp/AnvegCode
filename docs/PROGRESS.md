@@ -2056,3 +2056,53 @@ The owner asked for a way to select code and ask Claude Code about it, from the 
 - [ ] Turn autosave off, edit, Ask Claude: the box says the code goes in the message, and Claude gets your unsaved lines.
 - [ ] In a side-by-side diff, ask about a line on the left: the older version goes in the message.
 - [ ] Esc returns to the editor; a click outside the box closes it.
+
+## Diff tabs follow the Git status (owner's request, 2026-12-07)
+
+The owner asked what happens to open diff tabs after a commit, when they no longer show anything real. Before this change they stayed open and only reloaded. A Changes or Staged tab then read "No differences" or "No changes.". An Untracked tab (side-by-side or one-column) kept showing the whole file as new, because it always compares against nothing. The owner asked to close them, "if you're looking at it also close it since it doesn't make any sense".
+
+**How it works.** After every Git status refresh, each file diff tab (`DocKey::GitDiff`, either layout) is checked against the file's sections in the new status (`diff_tabs::fate`):
+- **The change is still there** (or the file is conflicted): the tab stays and reloads, as before.
+- **The change moved:**
+  - staging a file turns its Changes tab into a Staged tab;
+  - `git add` does the same for an Untracked tab;
+  - unstaging moves a Staged tab back to Changes, or to Untracked for a new file.
+  
+  The tab changes in place, in the split pane too. If a tab for the new kind is already open, this one closes and that one is shown in its place.
+- **The change is gone** (committed, rolled back, unstaged into nothing): the tab closes, including the one you're looking at. The next tab is shown, as when you close it yourself.
+- **A file with staged and unstaged edits.** A Staged tab doesn't become a Changes tab when the file already had unstaged changes before the refresh, because that is a commit, not a move. It closes. Each tab remembers the file's sections from the last refresh for this.
+- **Unknown status.** While the status isn't known (still loading, git failed, a repository not in the Git tab), nothing is touched.
+- **Restored tabs.** Tabs restored at launch are checked the same way, so stale ones from last time close at the first refresh.
+- **Unsaved edits.** A side-by-side diff with edits on its right side not yet on disk is never closed or switched.
+
+**Fixed on the way.** In the side-by-side diff, a reload after a git operation replaced the right side with the disk's text even while edits were waiting to be saved (the 500 ms autosave). The banner then said "Your edits here are not saved yet" over edits that were already gone. Now the reload keeps them:
+- the left side updates;
+- if the file changed underneath, the banner asks;
+- the pending save also stops and asks, because the base it checks against is still the old text.
+
+"Reload (drop my edits)" now also asks for a git refresh, so the tab closes if nothing is left to show.
+
+**Tests:** `diff_tabs::tests`:
+- a change that is still there keeps its tab, including a conflict;
+- committed, rolled-back and committed-new-file tabs close;
+- stage, unstage, unstage of a new file and `git add` switch the tab;
+- a Staged tab whose file already had unstaged edits closes after a commit, and staging the rest of a partly staged file still switches.
+
+**Verified (sandbox, Xvfb, git run from a shell beside the app):**
+- **Setup.** Open tabs: a.txt (changes), b.txt (staged), c.txt (staged and changes, two tabs) and n.txt (untracked, shown).
+- **`git add n.txt a.txt`:** the shown tab became "n.txt (staged)" in place, with "Last commit" vs "Staged". a.txt's tab moved to staged.
+- **`git commit`:** every tab closed except c.txt (changes), which was shown next.
+- **Restored tabs.** Relaunched with all five tabs saved: the stale ones closed at the first refresh and c.txt (changes) stayed.
+- **Unsaved edits.** Typed "edited" on c.txt's right side and ran `git restore c.txt` before the save: the tab stayed with the edits and the banner.
+  - "Keep mine (overwrite)" wrote them; status shows c.txt changed and the tab stays.
+  - "Reload (drop my edits)" closed the tab, since nothing was left to show.
+
+**Manual checks (Mac)**
+- [ ] Open a changed file's diff from the Git tab and commit it: the tab closes, even while it's shown.
+- [ ] Open a diff from Changes and stage the file: the tab becomes the staged diff (title "… (staged)"). Unstage it: it's back to "… (changes)".
+- [ ] Open an Untracked file's diff and commit the file: the tab closes instead of showing the whole file as new.
+- [ ] A file with staged and unstaged edits, both tabs open, commit: only the Changes tab remains.
+- [ ] Rollback… a file with its diff open: the tab closes.
+- [ ] Edit the right side of a side-by-side diff and roll the file back from Terminal within half a second: the tab stays with your edits and the "changed on disk" banner.
+- [ ] Same with the one-column diff layout (Unified): tabs close and switch the same way.
+- [ ] Quit with a stale diff tab saved, commit from Terminal, relaunch: the tab is gone.

@@ -118,7 +118,7 @@ impl ProjectWindow {
     /// Status was re-read (something changed on disk or in git): open git
     /// diff tabs show the new state too.
     pub fn on_git_store_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload_git_docs(window, cx);
+        self.tidy_git_diffs(window, cx);
         cx.notify();
     }
 

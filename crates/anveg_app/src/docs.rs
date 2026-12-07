@@ -95,6 +95,8 @@ pub struct DocTab {
     pub key: DocKey,
     pub view: Option<DocView>,
     _sub: Option<Subscription>,
+    /// A git diff tab: the file's sections at the last status refresh.
+    pub git_seen: Option<Vec<anveg_core::git::Section>>,
 }
 
 impl DocTab {
@@ -103,6 +105,7 @@ impl DocTab {
             key,
             view: None,
             _sub: None,
+            git_seen: None,
         }
     }
 

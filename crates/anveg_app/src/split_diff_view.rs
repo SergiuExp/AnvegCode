@@ -269,6 +269,11 @@ impl SplitDiffView {
         }
     }
 
+    /// Edits on the right side that are not on disk yet.
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.editable && self.right.text != self.disk_text
+    }
+
     /// Read both sides (on open, and after git operations).
     pub fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let git = model(cx).read(cx).git();
@@ -333,7 +338,15 @@ impl SplitDiffView {
         };
         self.left = Side::new(loaded.left.0, loaded.left.1);
         let right_text = loaded.right.0;
-        if self.kind != DiffKind::Staged {
+        // Edits not on disk yet (a reload after a git operation, before the
+        // save): keep them. If the file changed underneath, the banner asks
+        // which to keep; the old base makes the pending save stop and ask too.
+        let keep_edits = self.has_unsaved_edits() && self.right_state.is_some() && loaded.right_exists;
+        if keep_edits {
+            if right_text != self.disk_text {
+                self.conflict = true;
+            }
+        } else if self.kind != DiffKind::Staged {
             self.disk_text = right_text.clone();
         }
         // Left: replace the text in place (keeps the scroll position).
@@ -364,9 +377,10 @@ impl SplitDiffView {
                 self.left_state = Some(state);
             }
         }
-        // Right: only replaced when it differs (an edit in progress stays).
+        // Right: only replaced when it differs, and not over unsaved edits.
         let editable = self.editable;
         match &self.right_state {
+            Some(state) if keep_edits => state.update(cx, |s, cx| s.set_readonly(!editable, cx)),
             Some(state) => {
                 if state.read(cx).value().as_ref() != right_text {
                     let text = right_text.clone();
@@ -399,7 +413,9 @@ impl SplitDiffView {
                 self.right_state = Some(state);
             }
         }
-        self.right = Side::new(right_text, loaded.right.1);
+        if !keep_edits {
+            self.right = Side::new(right_text, loaded.right.1);
+        }
         self.recompute();
         cx.emit(WorkspaceEvent::TitleChanged);
         cx.notify();
@@ -538,6 +554,9 @@ impl SplitDiffView {
         } else {
             self.disk_text = self.right.text.clone();
             self.load(window, cx);
+            // With the edits gone there may be nothing left to show: the
+            // refresh closes the tab then.
+            cx.emit(WorkspaceEvent::GitChanged);
         }
         cx.notify();
     }

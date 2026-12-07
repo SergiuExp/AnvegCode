@@ -26,6 +26,7 @@ mod languages;
 mod lsp_manager;
 mod logging;
 mod merge_view;
+mod diff_tabs;
 mod rollback;
 mod tooltip_guard;
 mod menus;
