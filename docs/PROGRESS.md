@@ -1856,7 +1856,7 @@ The owner couldn't update a project because of local changes, and asked for it t
 - **Not done:**
   - Undo (⌘Z) in the result undoes the text but not the » / « / × choices.
   - No highlights inside a changed line, as the split diff has.
-  - No "merge in progress" bar with Abort or Continue.
+  - ~~No "merge in progress" bar with Abort or Continue~~: added in the next entry.
 
 **Verified (sandbox, Xvfb):**
 - **A merge with two conflicts and four one-sided changes** showed "4 changes merged automatically · 2 of 2 conflicts left".
@@ -1875,3 +1875,43 @@ The owner couldn't update a project because of local changes, and asked for it t
 - [ ] A merge with conflicts (`git merge` in the Terminal tab): click the file under Conflicts, use » « ×, type in the middle, Apply, then Commit.
 - [ ] Scroll any pane: the other two follow. The » « × buttons stay level with their change.
 - [ ] Settings ▸ Git ▸ Keep my changes when updating off: Update Project fails as before with "Uncommitted changes are in the way."
+
+## Merge in progress bar: Abort, Skip, Continue (owner's request, 2026-12-07)
+
+The owner asked for IntelliJ's "merge in progress" bar with Abort and Continue.
+
+**What git is in the middle of (`git::InProgress`, `Git::in_progress`).** Read from the git directory on each refresh:
+- `rebase-merge/` or `rebase-apply/`: a rebase, with the step (`msgnum`/`end`, or `next`/`last`) and the branch (`head-name`);
+- `MERGE_HEAD`: a merge, named from `MERGE_MSG` ("Merge branch 'feature'" gives "feature");
+- `CHERRY_PICK_HEAD` / `REVERT_HEAD`: the commit's summary from the message.
+The watcher now also refreshes on changes to those files.
+
+**The bar (`git_panel.rs`, `render_in_progress`).** An amber box under the Git tab's header, above the views:
+- a title: "Merging feature into main", "Rebasing topic · step 1 of 2", "Cherry-picking “…”" or "Reverting: …";
+- a hint: "2 files with conflicts: click one under Conflicts to merge it.", or "No conflicts left." and what the next button does;
+- **Abort…** asks first (a destructive button), runs `git merge|rebase|cherry-pick|revert --abort`, and closes any open merge tabs;
+- **Skip** (rebase only) runs `git rebase --skip`;
+- **Commit Merge** (merge) or **Continue** (the others) runs `git commit --no-edit` or `git <op> --continue` with `GIT_EDITOR=true`, so git's own message is kept. It is disabled while conflicts remain. If git stops at the next conflicting commit, a toast says "Stopped again at step 2 of 2: resolve the files under Conflicts, then Continue." and the bar updates.
+- During a rebase the header shows "topic (rebasing)" instead of "(detached)".
+- The normal Commit button still finishes a merge too, with your own message.
+
+**The status bar** shows an amber "Merging" (or Rebasing, Cherry-picking, Reverting) while one is in progress; clicking it shows the Git tab.
+
+**The merge window's toast** now points at the bar: "Commit Merge at the top of the Git tab finishes it." or "Continue at the top of the Git tab goes on."
+
+**Test (`operations_in_progress`):**
+- a merge, aborted;
+- the same merge resolved and continued, giving a commit with two parents;
+- a two-commit rebase conflicting at both steps: step 1 of 2, Skip stops again at 2 of 2, then abort puts the branch back.
+
+**Verified (sandbox, Xvfb):**
+- A merge with a conflict: the bar and the status bar item appeared; Commit Merge was disabled until the file was resolved in the merge window, then made the merge commit ("Merge committed.") and the bar went away.
+- Abort… on a merge removed `MERGE_HEAD` and restored the file.
+- A rebase: "Rebasing topic2 · step 1 of 2" with Skip; Skip went to step 2 of 2 and said so. Resolving it in the merge window, then Continue, finished the rebase ("Rebase finished.").
+- Known: when `rebase --skip` stops at the next conflict, git exits 1, so that line in the Git log shows a red ✗ even though nothing went wrong.
+
+**Manual checks (Mac)**
+- [ ] `git merge` a branch that conflicts (Terminal tab): the amber bar and the status bar "Merging" appear; Commit Merge is greyed out.
+- [ ] Resolve the file under Conflicts, then Commit Merge: History shows the merge commit and the bar is gone.
+- [ ] Start the merge again and Abort…: the files are as before the merge.
+- [ ] `git rebase` onto a branch with conflicts: the bar shows the step; Skip and Continue work, and Abort… puts the branch back.

@@ -318,6 +318,78 @@ impl Git {
         self.write(repo, &["add", "-A", "--", path]).map(drop)
     }
 
+    /// What is in progress in `repo`, if anything.
+    pub fn in_progress(&self, repo: &Path) -> Option<InProgress> {
+        InProgress::read(&self.git_dir(repo).ok()?)
+    }
+
+    /// Stop the merge, rebase, cherry-pick or revert in progress and go
+    /// back to how things were before it.
+    pub fn abort(&self, repo: &Path, op: ConflictOp) -> Result<()> {
+        let cmd = match op {
+            ConflictOp::Merge => "merge",
+            ConflictOp::Rebase => "rebase",
+            ConflictOp::CherryPick => "cherry-pick",
+            ConflictOp::Revert => "revert",
+            ConflictOp::Stash => bail!("nothing to abort"),
+        };
+        self.write(repo, &[cmd, "--abort"]).map(drop)
+    }
+
+    /// Go on once the conflicts are resolved: commit the merge (with
+    /// git's message), or continue the rebase, cherry-pick or revert. No
+    /// editor opens: git's prepared messages are kept.
+    pub fn continue_op(&self, repo: &Path, op: ConflictOp) -> Result<Step> {
+        let args: &[&str] = match op {
+            ConflictOp::Merge => &["commit", "--no-edit"],
+            ConflictOp::Rebase => &["rebase", "--continue"],
+            ConflictOp::CherryPick => &["cherry-pick", "--continue"],
+            ConflictOp::Revert => &["revert", "--continue"],
+            ConflictOp::Stash => bail!("nothing to continue"),
+        };
+        self.step(repo, args)
+    }
+
+    /// Rebase: leave out the commit it stopped at and go on.
+    pub fn skip_rebase_step(&self, repo: &Path) -> Result<Step> {
+        self.step(repo, &["rebase", "--skip"])
+    }
+
+    /// Run a command that moves an operation on. Stopping again at the
+    /// next conflict is not a failure (git exits 1 for it).
+    fn step(&self, repo: &Path, args: &[&str]) -> Result<Step> {
+        let unmerged = |git: &Self| -> Result<usize> {
+            let listed = git.read_ok(repo, &["ls-files", "-u"])?;
+            let mut paths: Vec<&str> = listed.lines().filter_map(|l| l.split('\t').nth(1)).collect();
+            paths.dedup();
+            Ok(paths.len())
+        };
+        // Skipping drops the conflicted commit; anything else needs them
+        // resolved first.
+        let n = unmerged(self)?;
+        if n > 0 && args.get(1) != Some(&"--skip") {
+            bail!(
+                "{n} {} still {} conflicts. Resolve {} first (Git ▸ Changes ▸ Conflicts).",
+                if n == 1 { "file" } else { "files" },
+                if n == 1 { "has" } else { "have" },
+                if n == 1 { "it" } else { "them" },
+            );
+        }
+        let cmd = self
+            .write_cmd(repo)
+            .var("GIT_EDITOR", "true")
+            .args(args.iter().copied());
+        let out = process::run(&cmd)?;
+        let still = self.in_progress(repo);
+        if out.success() {
+            return Ok(if still.is_some() { Step::Stopped } else { Step::Done });
+        }
+        if still.is_some() && unmerged(self)? > 0 {
+            return Ok(Step::Stopped);
+        }
+        bail!("{}", out.message())
+    }
+
     /// What left a file conflicted: a merge, rebase, cherry-pick or revert
     /// in progress, or else changes put back from a stash (`stash pop`,
     /// or Update Project keeping your changes).
@@ -910,6 +982,81 @@ impl ConflictOp {
             Self::Revert => ("Yours", "Theirs (the revert)"),
             Self::Stash => ("Your changes", "Theirs (the update)"),
         }
+    }
+}
+
+/// A merge, rebase, cherry-pick or revert that stopped part way (on
+/// conflicts, or a merge waiting for its commit).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InProgress {
+    /// Never [`ConflictOp::Stash`].
+    pub op: ConflictOp,
+    /// Merge: what is merged in ("feature", "origin/main"). Rebase: the
+    /// branch being rebased. Cherry-pick and revert: the commit's summary.
+    pub what: Option<String>,
+    /// Rebase: the step it stopped at, of how many.
+    pub step: Option<(usize, usize)>,
+}
+
+impl InProgress {
+    /// Read from the git directory (files only, no git command).
+    pub fn read(git_dir: &Path) -> Option<Self> {
+        let op = ConflictOp::of_git_dir(git_dir);
+        let text = |name: &str| {
+            std::fs::read_to_string(git_dir.join(name))
+                .ok()
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+        };
+        let first_line = |name: &str| text(name).and_then(|t| t.lines().next().map(str::to_owned));
+        match op {
+            ConflictOp::Stash => None,
+            ConflictOp::Rebase => {
+                let dir = if git_dir.join("rebase-merge").is_dir() {
+                    "rebase-merge"
+                } else {
+                    "rebase-apply"
+                };
+                let num = |names: [&str; 2]| {
+                    names
+                        .iter()
+                        .find_map(|n| text(&format!("{dir}/{n}")))
+                        .and_then(|t| t.parse::<usize>().ok())
+                };
+                let step = num(["msgnum", "next"]).zip(num(["end", "last"]));
+                let what = text(&format!("{dir}/head-name"))
+                    .map(|h| h.trim_start_matches("refs/heads/").to_owned())
+                    .filter(|h| h != "detached HEAD");
+                Some(Self { op, what, step })
+            }
+            ConflictOp::Merge => {
+                let what = first_line("MERGE_MSG").map(|l| merged_name(&l));
+                Some(Self { op, what, step: None })
+            }
+            ConflictOp::CherryPick | ConflictOp::Revert => Some(Self {
+                op,
+                what: first_line("MERGE_MSG"),
+                step: None,
+            }),
+        }
+    }
+}
+
+/// What Continue or Skip led to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The operation is finished.
+    Done,
+    /// It stopped again (the next commit of a rebase has conflicts too).
+    Stopped,
+}
+
+/// "Merge branch 'feature' into main" → "feature"; anything else as is.
+fn merged_name(line: &str) -> String {
+    let quoted = line.split('\'').nth(1).filter(|q| !q.is_empty());
+    match quoted {
+        Some(q) if line.starts_with("Merge ") => q.to_owned(),
+        _ => line.to_owned(),
     }
 }
 
@@ -1989,6 +2136,77 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
             "Fast-forward\nApplying autostash resulted in conflicts.\nYour changes are safe in the stash."
         ));
         assert!(!autostash_clashed("Created autostash: 3fdc294\nApplied autostash."));
+    }
+
+    #[test]
+    fn operations_in_progress() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path();
+        let git = Git::new(PathBuf::from("git"), None);
+        // Plain git, for the setup (a merge that stops returns an error).
+        let run = |args: &[&str]| -> anyhow::Result<()> {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()?;
+            Ok(())
+        };
+        run(&["init", "-q", "-b", "main"])?;
+        run(&["config", "user.email", "t@t"])?;
+        run(&["config", "user.name", "T"])?;
+        std::fs::write(repo.join("f"), "a\n")?;
+        run(&["add", "f"])?;
+        run(&["commit", "-qm", "one"])?;
+        run(&["checkout", "-qb", "feature"])?;
+        std::fs::write(repo.join("f"), "feature\n")?;
+        run(&["commit", "-qam", "feature"])?;
+        run(&["checkout", "-q", "main"])?;
+        std::fs::write(repo.join("f"), "main\n")?;
+        run(&["commit", "-qam", "main"])?;
+        assert_eq!(git.in_progress(repo), None);
+        // A merge that stops on a conflict.
+        run(&["merge", "feature"])?;
+        let p = git.in_progress(repo).ok_or_else(|| anyhow::anyhow!("no merge"))?;
+        assert_eq!((p.op, p.what.as_deref()), (ConflictOp::Merge, Some("feature")));
+        assert!(git.continue_op(repo, ConflictOp::Merge).is_err());
+        git.abort(repo, ConflictOp::Merge)?;
+        assert_eq!(git.in_progress(repo), None);
+        assert_eq!(std::fs::read_to_string(repo.join("f"))?, "main\n");
+        // The same merge, resolved and continued: a merge commit.
+        run(&["merge", "feature"])?;
+        std::fs::write(repo.join("f"), "both\n")?;
+        git.resolve(repo, "f")?;
+        assert_eq!(git.continue_op(repo, ConflictOp::Merge)?, Step::Done);
+        assert_eq!(git.in_progress(repo), None);
+        let parents = git.read_lines(repo, &["rev-list", "--parents", "-n1", "HEAD"])?;
+        assert_eq!(parents.first().map(|l| l.split(' ').count()), Some(3));
+        // A rebase that stops at its first step.
+        run(&["checkout", "-qb", "topic", "HEAD~1"])?;
+        std::fs::write(repo.join("f"), "topic\n")?;
+        run(&["commit", "-qam", "topic"])?;
+        run(&["rebase", "feature"])?;
+        let p = git.in_progress(repo).ok_or_else(|| anyhow::anyhow!("no rebase"))?;
+        assert_eq!(p.op, ConflictOp::Rebase);
+        assert_eq!(p.what.as_deref(), Some("topic"));
+        // Two commits to replay: "main" and "topic".
+        assert_eq!(p.step, Some((1, 2)));
+        // Skip moves on (it may stop again at the next one); abort ends it.
+        // Skip: the next commit conflicts too, so it stops at step 2.
+        assert_eq!(git.skip_rebase_step(repo)?, Step::Stopped);
+        let p = git.in_progress(repo).ok_or_else(|| anyhow::anyhow!("no rebase"))?;
+        assert_eq!(p.step, Some((2, 2)));
+        git.abort(repo, ConflictOp::Rebase)?;
+        assert_eq!(git.in_progress(repo), None);
+        assert_eq!(git.current_branch(repo).as_deref(), Some("topic"));
+        Ok(())
+    }
+
+    #[test]
+    fn merged_names() {
+        assert_eq!(merged_name("Merge branch 'feature'"), "feature");
+        assert_eq!(merged_name("Merge remote-tracking branch 'origin/main' into dev"), "origin/main");
+        assert_eq!(merged_name("Merge commit 'abc123'"), "abc123");
+        assert_eq!(merged_name("Squashed stuff"), "Squashed stuff");
     }
 
     #[test]

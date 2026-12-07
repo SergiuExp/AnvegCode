@@ -1,6 +1,7 @@
 //! The status bar along the bottom of a project window, under the sidebar
 //! and the main area (and under the logs panel when it is open):
 //! - the git branch, with commits to push (↑) and to pull (↓);
+//! - "Merging" (or Rebasing, …) while one stopped part way;
 //! - how many sessions are running, and how many need input;
 //! - the newest line of the Git or GitHub log (red when it failed);
 //! - Logs and Notes toggles.
@@ -9,6 +10,7 @@
 //! the sessions (or the first one waiting), the log line opens its log.
 
 use anveg_core::config::SidebarTab;
+use anveg_core::git::ConflictOp;
 use anveg_core::status::SessionStatus;
 use gpui_cn::prelude::*;
 use gpui_kit::assets::IconName;
@@ -99,6 +101,37 @@ impl ProjectWindow {
                     .when(ahead > 0, |el| el.child(format!("↑{ahead}")))
                     .when(behind > 0, |el| el.child(format!("↓{behind}")))
                     .tooltip(move |_, cx| LinesTooltip::build(vec![tip.clone()], cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_sidebar_tab(SidebarTab::Git, window, cx)
+                    })),
+            );
+        }
+        // A merge, rebase, cherry-pick or revert stopped part way.
+        let in_progress = self
+            .git_store
+            .read(cx)
+            .repos
+            .iter()
+            .find_map(|r| r.in_progress.as_ref().map(|p| p.op));
+        if let Some(op) = in_progress {
+            let amber = gpui_kit::hsla(38. / 360., 0.92, 0.5, 1.0);
+            let label = match op {
+                ConflictOp::Merge => "Merging",
+                ConflictOp::Rebase => "Rebasing",
+                ConflictOp::CherryPick => "Cherry-picking",
+                ConflictOp::Revert | ConflictOp::Stash => "Reverting",
+            };
+            bar = bar.child(
+                item("in-progress")
+                    .text_color(amber)
+                    .child(Icon::from(IconName::GitMergeConflict).size_3())
+                    .child(label)
+                    .tooltip(|_, cx| {
+                        LinesTooltip::build(
+                            vec!["Stopped part way: finish or abort it in the Git tab".to_owned()],
+                            cx,
+                        )
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_sidebar_tab(SidebarTab::Git, window, cx)
                     })),

@@ -636,10 +636,10 @@ impl MergeView {
             return;
         }
         let next = match self.op {
-            ConflictOp::Merge => "Commit to finish the merge.",
-            ConflictOp::Rebase => "Continue the rebase in the Terminal tab: git rebase --continue.",
-            ConflictOp::CherryPick => "Commit to finish the cherry-pick.",
-            ConflictOp::Revert => "Commit to finish the revert.",
+            ConflictOp::Merge => "Commit Merge at the top of the Git tab finishes it.",
+            ConflictOp::Rebase | ConflictOp::CherryPick | ConflictOp::Revert => {
+                "Continue at the top of the Git tab goes on."
+            }
             ConflictOp::Stash => "",
         };
         if !next.is_empty() {

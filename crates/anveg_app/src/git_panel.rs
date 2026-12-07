@@ -16,8 +16,8 @@ use anveg_core::fswatch;
 use anveg_core::gh::{Run, RunState};
 use anveg_core::git_activity::{self, ActivityFile, Entry as Activity, RefChange};
 use anveg_core::git::{
-    self, Branch, Change, Commit, DeleteError, DiffKind, NetworkOp, Section, Stash, StashOp,
-    Status, StatusEntry, Worktree,
+    self, Branch, Change, Commit, ConflictOp, DeleteError, DiffKind, InProgress, NetworkOp,
+    Section, Stash, StashOp, Status, StatusEntry, Step, Worktree,
 };
 use anveg_core::process::CancelToken;
 use anveg_core::time::{now_millis, relative};
@@ -53,6 +53,8 @@ pub struct RepoState {
     pub error: Option<String>,
     /// The latest CI run of the current branch (filled by the GitHub tab).
     pub latest_run: Option<Run>,
+    /// A merge, rebase, cherry-pick or revert that stopped part way.
+    pub in_progress: Option<InProgress>,
 }
 
 /// What the Git tab's count says.
@@ -62,6 +64,9 @@ pub struct Uncommitted {
     pub staged: usize,
     pub conflicts: usize,
 }
+
+/// One repository's `git status`, worktrees and operation in progress.
+type RefreshResult = (Result<Status, String>, Vec<Worktree>, Option<InProgress>);
 
 pub struct GitStore {
     project: Uuid,
@@ -230,6 +235,7 @@ impl GitStore {
                         worktrees: Vec::new(),
                         error: None,
                         latest_run: None,
+                        in_progress: None,
                     })
                     .collect();
                 this.discovered = true;
@@ -312,12 +318,13 @@ impl GitStore {
         let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.root.clone()).collect();
         let task = cx.background_spawn(async move {
             let started = std::time::Instant::now();
-            let results: Vec<(Result<Status, String>, Vec<Worktree>)> = roots
+            let results: Vec<RefreshResult> = roots
                 .iter()
                 .map(|root| {
                     (
                         git.status(root).map_err(|e| format!("{e:#}")),
                         git.worktrees(root).unwrap_or_default(),
+                        git.in_progress(root),
                     )
                 })
                 .collect();
@@ -330,7 +337,8 @@ impl GitStore {
                 this.refreshing = false;
                 this.last_refresh_ms = ms;
                 tracing::debug!(ms, "git status refreshed");
-                for (repo, (status, worktrees)) in this.repos.iter_mut().zip(results) {
+                for (repo, (status, worktrees, in_progress)) in this.repos.iter_mut().zip(results) {
+                    repo.in_progress = in_progress;
                     match status {
                         Ok(s) => {
                             repo.status = Some(s);
@@ -409,6 +417,10 @@ fn matters(path: &Path, git_dir: &Path) -> bool {
                 || s == "HEAD"
                 || s == "packed-refs"
                 || s == "MERGE_HEAD"
+                || s == "CHERRY_PICK_HEAD"
+                || s == "REVERT_HEAD"
+                || s.starts_with("rebase-merge")
+                || s.starts_with("rebase-apply")
                 || s.starts_with("refs")
         }
         Err(_) => true,
@@ -1207,6 +1219,243 @@ impl GitPanel {
     }
 
     // -----------------------------------------------------------------
+    // A merge, rebase, cherry-pick or revert in progress
+    // -----------------------------------------------------------------
+
+    /// Abort, after asking: everything goes back to how it was before.
+    fn abort_op(&mut self, op: ConflictOp, cx: &mut Context<Self>) {
+        let (title, body) = match op {
+            ConflictOp::Merge => (
+                "Abort the merge?",
+                "Your files go back to how they were before the merge started. Conflicts you already resolved are lost.",
+            ),
+            ConflictOp::Rebase => (
+                "Abort the rebase?",
+                "The branch goes back to how it was before the rebase started, and the steps done so far are undone.",
+            ),
+            ConflictOp::CherryPick => (
+                "Abort the cherry-pick?",
+                "Your files go back to how they were before the cherry-pick started.",
+            ),
+            ConflictOp::Revert | ConflictOp::Stash => (
+                "Abort the revert?",
+                "Your files go back to how they were before the revert started.",
+            ),
+        };
+        let weak = cx.entity().downgrade();
+        let prompt = Prompt::new(title, body).cancel().button(
+            "Abort",
+            ButtonStyle::Destructive,
+            move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.run(
+                        "Aborting…",
+                        move |git, root| git.abort(&root, op),
+                        window,
+                        cx,
+                    );
+                    this.close_merge_tabs(cx);
+                });
+                Ok(())
+            },
+        );
+        cx.emit(WorkspaceEvent::Prompt(prompt));
+    }
+
+    /// Continue (or, for a rebase, skip the commit it stopped at).
+    fn step_op(&mut self, op: ConflictOp, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.repo_root(cx) else {
+            return;
+        };
+        let git = model(cx).read(cx).git();
+        self.busy = Some(if skip { "Skipping…" } else { "Continuing…" }.to_owned());
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let step = if skip {
+                git.skip_rebase_step(&root)
+            } else {
+                git.continue_op(&root, op)
+            };
+            (step, git.in_progress(&root))
+        });
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let (step, now) = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match step {
+                    Ok(Step::Done) => cx.emit(WorkspaceEvent::Toast(
+                        match op {
+                            ConflictOp::Merge => "Merge committed.",
+                            ConflictOp::Rebase => "Rebase finished.",
+                            ConflictOp::CherryPick => "Cherry-pick finished.",
+                            ConflictOp::Revert | ConflictOp::Stash => "Revert finished.",
+                        }
+                        .into(),
+                    )),
+                    Ok(Step::Stopped) => {
+                        let at = now
+                            .and_then(|p| p.step)
+                            .map(|(a, b)| format!(" at step {a} of {b}"))
+                            .unwrap_or_default();
+                        cx.emit(WorkspaceEvent::Toast(
+                            format!("Stopped again{at}: resolve the files under Conflicts, then Continue.")
+                                .into(),
+                        ))
+                    }
+                    Err(e) => this.report(e, cx),
+                }
+                this.after_change(window, cx);
+            });
+        }));
+    }
+
+    /// Merge tabs of this repository are stale once the operation ends.
+    fn close_merge_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo_root(cx) else {
+            return;
+        };
+        let paths: Vec<String> = self
+            .repo_state(cx)
+            .and_then(|r| r.status)
+            .map(|s| s.section(Section::Conflicts).map(|e| e.path.clone()).collect())
+            .unwrap_or_default();
+        for path in paths {
+            cx.emit(WorkspaceEvent::CloseDoc(DocKey::Merge {
+                repo: repo.clone(),
+                path,
+            }));
+        }
+    }
+
+    /// The bar under the header while a merge, rebase, cherry-pick or
+    /// revert is in progress: what it is, how far along, and Abort /
+    /// (Skip) / Continue.
+    fn render_in_progress(&mut self, repo: &RepoState, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = repo.in_progress.clone()?;
+        let c = Colors::of(cx);
+        let op = p.op;
+        let branch = repo
+            .status
+            .as_ref()
+            .and_then(|s| s.branch.head.clone())
+            .unwrap_or_else(|| "this branch".into());
+        let title = match op {
+            ConflictOp::Merge => match &p.what {
+                Some(w) => format!("Merging {w} into {branch}"),
+                None => format!("Merging into {branch}"),
+            },
+            ConflictOp::Rebase => {
+                let what = p.what.clone().unwrap_or_else(|| "commits".into());
+                match p.step {
+                    Some((a, b)) => format!("Rebasing {what} · step {a} of {b}"),
+                    None => format!("Rebasing {what}"),
+                }
+            }
+            ConflictOp::CherryPick => match &p.what {
+                Some(w) => format!("Cherry-picking “{w}”"),
+                None => "Cherry-pick in progress".into(),
+            },
+            ConflictOp::Revert | ConflictOp::Stash => match &p.what {
+                Some(w) => format!("Reverting: {w}"),
+                None => "Revert in progress".into(),
+            },
+        };
+        let conflicts = repo
+            .status
+            .as_ref()
+            .map_or(0, |s| s.section(Section::Conflicts).count());
+        let next = match op {
+            ConflictOp::Merge => "Commit Merge finishes it (or write your own message and Commit).",
+            ConflictOp::Rebase => "Continue goes on with the rebase.",
+            _ => "Continue makes the commit.",
+        };
+        let hint = if conflicts > 0 {
+            format!(
+                "{conflicts} {} with conflicts: click {} under Conflicts to merge {}.",
+                if conflicts == 1 { "file" } else { "files" },
+                if conflicts == 1 { "it" } else { "one" },
+                if conflicts == 1 { "it" } else { "them" },
+            )
+        } else {
+            format!("No conflicts left. {next}")
+        };
+        let busy = self.busy.is_some() || self.network.is_some();
+        let amber = gpui_kit::hsla(38. / 360., 0.92, 0.5, 1.0);
+        let mut buttons = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1())
+            .child(
+                Button::new("op-abort")
+                    .ghost()
+                    .size(ButtonSize::Sm)
+                    .label("Abort…")
+                    .tooltip("Stop and go back to how things were before")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.abort_op(op, cx))),
+            );
+        if op == ConflictOp::Rebase {
+            buttons = buttons.child(
+                Button::new("op-skip")
+                    .ghost()
+                    .size(ButtonSize::Sm)
+                    .label("Skip")
+                    .tooltip("Leave out the commit the rebase stopped at, and go on")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.step_op(op, true, window, cx)
+                    })),
+            );
+        }
+        buttons = buttons.child(
+            Button::new("op-continue")
+                .primary()
+                .size(ButtonSize::Sm)
+                .label(if op == ConflictOp::Merge { "Commit Merge" } else { "Continue" })
+                .tooltip(if conflicts > 0 {
+                    "Resolve the conflicts first".to_owned()
+                } else {
+                    next.to_owned()
+                })
+                .disabled(busy || conflicts > 0)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.step_op(op, false, window, cx)
+                })),
+        );
+        Some(
+            div()
+                .mx_2()
+                .mb_1()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(amber.opacity(0.55))
+                .bg(amber.opacity(0.10))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_sm()
+                        .child(Icon::from(IconName::GitMergeConflict).size_4().text_color(amber))
+                        .child(div().min_w_0().truncate().child(title)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if conflicts > 0 { c.foreground } else { c.muted_foreground })
+                        .child(hint),
+                )
+                .child(buttons)
+                .into_any_element(),
+        )
+    }
+
+    // -----------------------------------------------------------------
     // Branches, history, stash
     // -----------------------------------------------------------------
 
@@ -1435,8 +1684,15 @@ impl GitPanel {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let branch = repo.status.as_ref().map(|s| &s.branch);
+        // During a rebase HEAD is detached: name the branch being rebased.
+        let rebasing = repo
+            .in_progress
+            .as_ref()
+            .filter(|p| p.op == ConflictOp::Rebase)
+            .and_then(|p| p.what.clone());
         let head = branch
             .and_then(|b| b.head.clone())
+            .or_else(|| rebasing.map(|w| format!("{w} (rebasing)")))
             .unwrap_or_else(|| "(detached)".into());
         let ab = branch
             .map(|b| {
@@ -3051,6 +3307,7 @@ impl Render for GitPanel {
             return div().into_any_element();
         };
         let header = self.render_header(&repo, cx);
+        let op_bar = self.render_in_progress(&repo, cx);
         let views = self.render_views(cx);
         let body = match self.view {
             View::Changes => self.render_changes(&repo, cx),
@@ -3069,6 +3326,7 @@ impl Render for GitPanel {
             .on_action(cx.listener(|this, _: &CommitAction, window, cx| this.commit(false, window, cx)))
             .on_action(cx.listener(|this, _: &CommitAndPush, window, cx| this.commit(true, window, cx)))
             .child(header)
+            .children(op_bar)
             .child(views)
             .child(
                 div()
