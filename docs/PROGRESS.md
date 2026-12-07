@@ -2144,3 +2144,41 @@ The switcher's other choices already put the project in front, so they are uncha
 **Manual checks (Mac)**
 - [ ] Close a window with two projects while the second is shown. In another window, use Switch Project to find the first one and choose Open the Whole Window: it opens with the first project in front.
 - [ ] File ▸ Open Recent ▸ that window: it comes back with the tab that was shown when it closed.
+
+## Icons in the dropdown menus (owner's request, 2026-12-07)
+
+The owner asked for "a cool icon for rollback (and maybe other dropdown menu elements)". Every action menu drawn by gpui-cn now has a Lucide icon on each row. gpui-cn sets aside an icon column for the whole menu as soon as one row has an icon, so a menu with only some icons looks unfinished.
+
+**The icons, menu by menu**
+- **Files tab right-click:**
+  - Open (file-input), Mention in Claude (@);
+  - New File (file-plus), New Folder (folder-plus), Rename (pencil-line);
+  - Add to Git / Stage Changes (square-plus);
+  - **Rollback… (undo-2, red).** It is the same curved arrow as the ↶ Rollback button above the Git tab's changed files, so the two read as one action;
+  - Reveal in Finder (folder-open), Copy Path (copy), Copy Relative Path (clipboard-copy);
+  - Move to Trash… (trash, red).
+- **Session right-click:** Open (message-circle), Open in Split View (columns-2), Rename (pencil-line), Fork Session (git-fork), Stop (circle-stop), Copy Session ID (copy), Show Transcript in Finder (folder-open), Delete… (trash, red).
+- **New Session's ⌄:** New Session in Worktree (git-branch-plus).
+- **A project tab's menu:** Move to New Window (app-window), Move to Window ▸ (square-arrow-out-up-right), Rename Window (pencil-line), Close Project (×).
+- **The session bar's ⋯ menu:**
+  - Compact (fold-vertical), Rewind (rewind), Clear Conversation (brush-cleaning);
+  - Context Usage (gauge), Plan Usage (chart-column), Status (info), Memory (brain), Create CLAUDE.md (file-pen), Recap (scroll-text), Export Conversation (file-output), Plan Mode (list-checks);
+  - Side Question (message-circle-question-mark), Edit Session Buttons (settings-2);
+  - your own buttons listed there have no icon.
+- **Left plain:** the Recent commit messages list and Ask Claude's "To" picker are lists to choose from, not actions. The editor's right-click menu is a native macOS menu.
+
+**Found on the way.** The app embeds only gpui-kit's default icons plus the list in `app_assets.rs`. An `IconName` that is in neither draws as nothing, with no error: the first try showed blank gaps for six of these. The 20 new icons are now in that list, each adding a few hundred bytes.
+
+**Test:** `app_assets::tests::every_icon_the_app_uses_is_bundled` reads every `IconName::…` in the app's source and checks that the app's assets load it. With Trash taken out of the list it failed with `["Trash"]`.
+
+**Verified (sandbox, Xvfb):** each menu above opened with every row's icon drawn:
+- the Files right-click on a changed file;
+- a session's right-click;
+- a project tab's right-click;
+- New Session's ⌄;
+- the ⋯ menu of a running session.
+
+**Manual checks (Mac)**
+- [ ] Right-click a changed file in the Files tab: every row has an icon; Rollback… and Move to Trash… are red with red icons.
+- [ ] The same for a session, a project tab, New Session's ⌄ and the session bar's ⋯.
+- [ ] Light appearance: the icons are dark on the light menu.

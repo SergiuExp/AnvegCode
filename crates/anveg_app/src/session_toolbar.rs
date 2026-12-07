@@ -48,15 +48,15 @@ enum Ready {
 }
 
 /// The less used commands in the “⋯” menu: (command, label).
-const MORE: &[(&str, &str)] = &[
-    ("/context", "Context Usage"),
-    ("/usage", "Plan Usage"),
-    ("/status", "Status"),
-    ("/memory", "Memory (CLAUDE.md)"),
-    ("/init", "Create CLAUDE.md"),
-    ("/recap", "Recap"),
-    ("/export", "Export Conversation"),
-    ("/plan", "Plan Mode"),
+const MORE: &[(&str, &str, IconName)] = &[
+    ("/context", "Context Usage", IconName::Gauge),
+    ("/usage", "Plan Usage", IconName::ChartColumn),
+    ("/status", "Status", IconName::Info),
+    ("/memory", "Memory (CLAUDE.md)", IconName::Brain),
+    ("/init", "Create CLAUDE.md", IconName::FilePen),
+    ("/recap", "Recap", IconName::ScrollText),
+    ("/export", "Export Conversation", IconName::FileOutput),
+    ("/plan", "Plan Mode", IconName::ListChecks),
 ];
 
 /// The context meter turns amber, then red.
@@ -265,22 +265,27 @@ impl ProjectWindow {
     fn more_menu(&self, id: &str, split: bool, this: &gpui_kit::Entity<ProjectWindow>, cx: &App) -> Vec<MenuEntry> {
         let ready = self.ready(id);
         let idle = ready == Ready::Idle;
-        let send = |key: &str, label: String, command: String, enabled: bool| {
+        let send = |key: &str, label: String, icon: Option<IconName>, command: String, enabled: bool| {
             let this = this.downgrade();
             let id = id.to_owned();
-            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label).disabled(!enabled).on_select(
+            let mut row = CnMenuItem::new(key.to_owned(), label);
+            if let Some(icon) = icon {
+                row = row.icon(icon);
+            }
+            MenuEntry::Item(row.disabled(!enabled).on_select(
                 move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.send_and_focus(&id, &command, window, cx));
                 },
             ))
         };
         let mut entries = vec![
-            send("compact", "Compact   /compact".into(), "/compact".into(), idle),
-            send("rewind", "Rewind   /rewind".into(), "/rewind".into(), idle),
+            send("compact", "Compact   /compact".into(), Some(IconName::FoldVertical), "/compact".into(), idle),
+            send("rewind", "Rewind   /rewind".into(), Some(IconName::Rewind), "/rewind".into(), idle),
         ];
         let (weak, id_clear) = (this.downgrade(), id.to_owned());
         entries.push(MenuEntry::Item(
             CnMenuItem::new("clear", "Clear Conversation…   /clear")
+                .icon(IconName::BrushCleaning)
                 .disabled(!idle)
                 .on_select(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| this.ask_clear(&id_clear, window, cx));
@@ -293,16 +298,17 @@ impl ProjectWindow {
             entries.push(MenuEntry::Separator);
             for b in &buttons[shown..] {
                 let usable = idle || (ready == Ready::Working && b.while_working);
-                entries.push(send(&format!("btn-{}", b.id), button_label(b), b.text.clone(), usable));
+                entries.push(send(&format!("btn-{}", b.id), button_label(b), None, b.text.clone(), usable));
             }
         }
         entries.push(MenuEntry::Separator);
-        entries.extend(MORE.iter().map(|&(command, label)| {
-            send(command, format!("{label}   {command}"), command.to_owned(), idle)
+        entries.extend(MORE.iter().map(|&(command, label, icon)| {
+            send(command, format!("{label}   {command}"), Some(icon), command.to_owned(), idle)
         }));
         let (weak, id2) = (this.downgrade(), id.to_owned());
         entries.push(MenuEntry::Item(
             CnMenuItem::new("btw", "Side Question…   /btw")
+                .icon(IconName::MessageCircleQuestionMark)
                 .disabled(!matches!(ready, Ready::Idle | Ready::Working))
                 .on_select(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| this.ask_btw(&id2, window, cx));
@@ -311,7 +317,7 @@ impl ProjectWindow {
         entries.push(MenuEntry::Separator);
         let weak = this.downgrade();
         entries.push(MenuEntry::Item(
-            CnMenuItem::new("edit-buttons", "Edit Session Buttons…").on_select(move |window, cx| {
+            CnMenuItem::new("edit-buttons", "Edit Session Buttons…").icon(IconName::Settings2).on_select(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.open_doc(DocKey::SessionButtons, window, cx));
             }),
         ));

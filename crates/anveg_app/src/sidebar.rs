@@ -5,6 +5,7 @@ use std::ops::Range;
 use anveg_core::time::{format_utc, now_millis, relative};
 use gpui_cn::prelude::*;
 use gpui_cn::{ContextMenu, Input, MenuEntry, MenuItem as CnMenuItem};
+use gpui_kit::assets::IconName;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -75,7 +76,7 @@ impl ProjectWindow {
                     Button::new("project-settings")
                         .ghost()
                         .size(ButtonSize::Sm)
-                        .icon(Icon::from(gpui_kit::assets::IconName::Settings))
+                        .icon(Icon::from(IconName::Settings))
                         .tooltip("Project Settings")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.begin_project_settings(window, cx)
@@ -95,7 +96,7 @@ impl ProjectWindow {
                     .primary()
                     .size(ButtonSize::Lg)
                     .flex_1()
-                    .icon(Icon::from(gpui_kit::assets::IconName::Plus))
+                    .icon(Icon::from(IconName::Plus))
                     .label("New Session")
                     .child(div().text_xs().opacity(0.7).child("⌘N"))
                     .tooltip("Start a new Claude Code session in this project")
@@ -107,13 +108,14 @@ impl ProjectWindow {
                         Button::new("new-session-more-trigger")
                             .outline()
                             .size(ButtonSize::Lg)
-                            .icon(Icon::from(gpui_kit::assets::IconName::ChevronDown))
+                            .icon(Icon::from(IconName::ChevronDown))
                             .tooltip("More ways to start a session"),
                     )
                     .items(move |_, _| {
                         let w = weak.clone();
                         vec![MenuEntry::Item(
                             CnMenuItem::new("new-in-worktree", "New Session in Worktree…  ⇧⌘N")
+                                .icon(IconName::GitBranchPlus)
                                 .description(if git_repo {
                                     "Own branch and folder"
                                 } else {
@@ -445,27 +447,31 @@ impl ProjectWindow {
         let targets = self.targets(Some(id));
         let many = targets.len() > 1;
         let any_running = targets.iter().any(|t| self.is_running(t));
-        let item = |key: &str, label: &str, f: fn(&mut ProjectWindow, &str, &mut Window, &mut Context<ProjectWindow>)| {
+        let item = |key: &str,
+                    label: &str,
+                    icon: IconName,
+                    f: fn(&mut ProjectWindow, &str, &mut Window, &mut Context<ProjectWindow>)| {
             let this = this.downgrade();
             let id = id.to_owned();
-            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label.to_owned()).on_select(move |window, cx| {
+            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label.to_owned()).icon(icon).on_select(move |window, cx| {
                 let _ = this.update(cx, |this, cx| f(this, &id, window, cx));
             }))
         };
         let mut entries = Vec::new();
         if !many {
-            entries.push(item("open", "Open", |this, id, window, cx| {
+            entries.push(item("open", "Open", IconName::MessageCircle, |this, id, window, cx| {
                 this.click_session(id, window, cx)
             }));
             entries.push(item(
                 "open-split",
                 "Open in Split View",
+                IconName::Columns2,
                 |this, id, window, cx| this.show_in_split(id, window, cx),
             ));
-            entries.push(item("rename", "Rename…", |this, id, window, cx| {
+            entries.push(item("rename", "Rename…", IconName::PencilLine, |this, id, window, cx| {
                 this.begin_rename(id, window, cx)
             }));
-            entries.push(item("fork", "Fork Session", |this, id, window, cx| {
+            entries.push(item("fork", "Fork Session", IconName::GitFork, |this, id, window, cx| {
                 this.fork_session(id, window, cx)
             }));
         }
@@ -473,6 +479,7 @@ impl ProjectWindow {
             entries.push(item(
                 "stop",
                 if many { "Stop Selected" } else { "Stop" },
+                IconName::CircleStop,
                 |this, id, window, cx| {
                     let ids = this.targets(Some(id));
                     this.stop_sessions(&ids, window, cx);
@@ -487,12 +494,14 @@ impl ProjectWindow {
             } else {
                 "Copy Session ID"
             },
+            IconName::Copy,
             |this, id, _, cx| this.copy_session_id(Some(id), cx),
         ));
         if !many {
             entries.push(item(
                 "reveal",
                 "Show Transcript in Finder",
+                IconName::FolderOpen,
                 |this, id, _, cx| this.reveal_transcript(Some(id), cx),
             ));
         }
@@ -506,6 +515,7 @@ impl ProjectWindow {
         let id2 = id.to_owned();
         entries.push(MenuEntry::Item(
             CnMenuItem::new("delete", delete_label)
+                .icon(IconName::Trash)
                 .destructive()
                 .on_select(move |_, cx| {
                     let _ = this2.update(cx, |this, cx| this.begin_delete(Some(&id2), cx));

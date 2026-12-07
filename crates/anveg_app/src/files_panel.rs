@@ -590,10 +590,10 @@ impl FilesPanel {
     }
 
     fn menu_for(&self, row: &TreeRow, this: &Entity<Self>, cx: &App) -> Vec<MenuEntry> {
-        let item = |key: &str, label: &str, f: MenuAction| {
+        let item = |key: &str, label: &str, icon: IconName, f: MenuAction| {
             let weak = this.downgrade();
             let f = std::rc::Rc::new(f);
-            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label.to_owned()).on_select(move |_, cx| {
+            MenuEntry::Item(CnMenuItem::new(key.to_owned(), label.to_owned()).icon(icon).on_select(move |_, cx| {
                 let f = f.clone();
                 let _ = weak.update(cx, |this, cx| f(this, cx));
             }))
@@ -611,6 +611,7 @@ impl FilesPanel {
             entries.push(item(
                 "open",
                 "Open",
+                IconName::FileInput,
                 Box::new(move |_, cx| {
                     cx.emit(WorkspaceEvent::OpenFile {
                         path: p.clone(),
@@ -625,6 +626,7 @@ impl FilesPanel {
             entries.push(item(
                 "mention",
                 "Mention in Claude",
+                IconName::AtSign,
                 Box::new(move |_, cx| {
                     cx.emit(WorkspaceEvent::TypeIntoClaude(format!("@{mention} ")))
                 }),
@@ -635,12 +637,14 @@ impl FilesPanel {
         entries.push(item(
             "new-file",
             "New File…",
+            IconName::FilePlus,
             Box::new(move |this, cx| this.new_entry(d1.clone(), false, cx)),
         ));
         let d2 = dir.clone();
         entries.push(item(
             "new-folder",
             "New Folder…",
+            IconName::FolderPlus,
             Box::new(move |this, cx| this.new_entry(d2.clone(), true, cx)),
         ));
         if !row.root {
@@ -648,6 +652,7 @@ impl FilesPanel {
             entries.push(item(
                 "rename",
                 "Rename…",
+                IconName::PencilLine,
                 Box::new(move |this, cx| this.rename(p.clone(), cx)),
             ));
         }
@@ -676,6 +681,7 @@ impl FilesPanel {
             entries.push(item(
                 "add-to-git",
                 label,
+                IconName::SquarePlus,
                 Box::new(move |this, cx| this.add_to_git(p.clone(), cx)),
             ));
         }
@@ -685,6 +691,7 @@ impl FilesPanel {
             let weak = this.downgrade();
             entries.push(MenuEntry::Item(
                 CnMenuItem::new("rollback", "Rollback…".to_owned())
+                    .icon(IconName::Undo2)
                     .destructive()
                     .on_select(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| this.rollback(p.clone(), cx));
@@ -696,18 +703,21 @@ impl FilesPanel {
         entries.push(item(
             "reveal",
             "Reveal in Finder",
+            IconName::FolderOpen,
             Box::new(move |_, cx| cx.reveal_path(&p)),
         ));
         let p = path.display().to_string();
         entries.push(item(
             "copy-path",
             "Copy Path",
+            IconName::Copy,
             Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(p.clone()))),
         ));
         let r = rel.clone();
         entries.push(item(
             "copy-rel",
             "Copy Relative Path",
+            IconName::ClipboardCopy,
             Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(r.clone()))),
         ));
         if !row.root {
@@ -717,6 +727,7 @@ impl FilesPanel {
             let weak = this.downgrade();
             entries.push(MenuEntry::Item(
                 CnMenuItem::new("delete", label)
+                    .icon(IconName::Trash)
                     .destructive()
                     .on_select(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| this.delete(p.clone(), cx));

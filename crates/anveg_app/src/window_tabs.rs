@@ -158,7 +158,7 @@ impl AppWindow {
         let mut entries = Vec::new();
         if self.projects.len() > 1 {
             entries.push(move_item(
-                CnMenuItem::new("move-new", "Move to New Window"),
+                CnMenuItem::new("move-new", "Move to New Window").icon(IconName::AppWindow),
                 MoveTarget::NewWindow,
             ));
         }
@@ -180,7 +180,9 @@ impl AppWindow {
             .collect();
         if !others.is_empty() {
             entries.push(MenuEntry::Submenu(
-                MenuSubmenu::new("move-to", "Move to Window").entries(others),
+                MenuSubmenu::new("move-to", "Move to Window")
+                    .icon(IconName::SquareArrowOutUpRight)
+                    .entries(others),
             ));
         }
         if !entries.is_empty() {
@@ -188,13 +190,13 @@ impl AppWindow {
         }
         let weak = this.downgrade();
         entries.push(MenuEntry::Item(
-            CnMenuItem::new("rename", "Rename Window…").on_select(move |window, cx| {
+            CnMenuItem::new("rename", "Rename Window…").icon(IconName::PencilLine).on_select(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.begin_rename(window, cx));
             }),
         ));
         let weak = this.downgrade();
         entries.push(MenuEntry::Item(
-            CnMenuItem::new("close", "Close Project").on_select(move |window, cx| {
+            CnMenuItem::new("close", "Close Project").icon(IconName::Close).on_select(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if let Some(i) = this.index_of(project_id, cx) {
                         this.close_project(i, window, cx);

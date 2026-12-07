@@ -68,6 +68,29 @@ gpui_kit::assets::icon_assets!(
         ChevronsRight,
         ChevronsLeft,
         GitMergeConflict,
+        // Menu icons: the Files tab's right-click menu.
+        FileInput,
+        AtSign,
+        PencilLine,
+        SquarePlus,
+        ClipboardCopy,
+        Trash,
+        // A session's right-click menu, and New Session in Worktree.
+        MessageCircle,
+        Columns2,
+        GitFork,
+        GitBranchPlus,
+        // A project tab's menu.
+        AppWindow,
+        SquareArrowOutUpRight,
+        // The session bar's ⋯ menu.
+        ChartColumn,
+        FilePen,
+        ScrollText,
+        FileOutput,
+        Rewind,
+        BrushCleaning,
+        MessageCircleQuestionMark,
     ]
 );
 
@@ -87,5 +110,44 @@ impl AssetSource for AppAssets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::assets::IconName;
+
+    /// Every `IconName::…` written in the app's source is in its assets.
+    /// An icon left out draws as nothing, with no error.
+    #[test]
+    fn every_icon_the_app_uses_is_bundled() -> anyhow::Result<()> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut used = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&src)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for (i, _) in text.match_indices("IconName::") {
+                    let name: String = text[i + "IconName::".len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric())
+                        .collect();
+                    if name.starts_with(|c: char| c.is_ascii_uppercase()) && name != "ALL" {
+                        used.insert(name);
+                    }
+                }
+            }
+        }
+        assert!(used.len() > 20, "found only {used:?}");
+        let missing: Vec<&String> = used
+            .iter()
+            .filter(|name| {
+                let icon = IconName::ALL.iter().find(|i| format!("{i:?}") == **name);
+                !icon.is_some_and(|i| matches!(AppAssets.load(&i.path()), Ok(Some(_))))
+            })
+            .collect();
+        assert!(missing.is_empty(), "not in app_assets.rs or gpui-kit's defaults: {missing:?}");
+        Ok(())
     }
 }
