@@ -1909,8 +1909,10 @@ The watcher now also refreshes on changes to those files.
 - Abort… on a merge removed `MERGE_HEAD` and restored the file.
 - A rebase: "Rebasing topic2 · step 1 of 2" with Skip; Skip went to step 2 of 2 and said so. Resolving it in the merge window, then Continue, finished the rebase ("Rebase finished.").
 - Known: when `rebase --skip` stops at the next conflict, git exits 1, so that line in the Git log shows a red ✗ even though nothing went wrong.
+- **Fixed afterwards: the Continue / Commit Merge tooltip stayed on screen** after the bar went away, even once the pointer moved off. gpui-cn's `Button` hides its tooltip on press, then asks for it again on the next hover update. A button removed from under the pointer never gets the hover-leave, so nothing hid it. (gpui-component's own `Button` checks whether its trigger still exists; gpui-cn's `TooltipTrigger` doesn't.) The panel now remembers whether it drew the bar, and when the bar goes away it calls `ui::hide_tooltip`, which hides the window's tooltip overlay through `gpui_cn::TooltipHost` after the frame. Checked in Xvfb: hover until the tooltip shows, click Commit Merge; the bar and the tooltip are both gone, and still gone 3 s later. Other buttons in the app that remove themselves could hit the same gpui-cn behaviour; `ui::hide_tooltip` is there for them.
 
 **Manual checks (Mac)**
+- [ ] Hover Continue / Commit Merge until its tooltip shows, then click it: once the bar goes away, the tooltip is gone too.
 - [ ] `git merge` a branch that conflicts (Terminal tab): the amber bar and the status bar "Merging" appear; Commit Merge is greyed out.
 - [ ] Resolve the file under Conflicts, then Commit Merge: History shows the merge commit and the bar is gone.
 - [ ] Start the merge again and Abort…: the files are as before the merge.

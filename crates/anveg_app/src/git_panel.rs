@@ -508,6 +508,9 @@ pub struct GitPanel {
     amend: bool,
     busy: Option<String>,
     network: Option<NetworkJob>,
+    /// The in-progress bar was drawn last frame: when it goes away, the
+    /// tooltip of the button that finished it is hidden (`ui::hide_tooltip`).
+    op_bar_shown: bool,
     branches: Vec<Branch>,
     commits: Vec<Commit>,
     stashes: Vec<Stash>,
@@ -570,6 +573,7 @@ impl GitPanel {
             amend: false,
             busy: None,
             network: None,
+            op_bar_shown: false,
             branches: Vec::new(),
             commits: Vec::new(),
             stashes: Vec::new(),
@@ -3252,7 +3256,7 @@ pub const IGNORED_COLOR: gpui_kit::Hsla = gpui_kit::Hsla {
 };
 
 impl Render for GitPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::of(cx);
         let store = self.store.read(cx);
         if !store.discovered {
@@ -3308,6 +3312,10 @@ impl Render for GitPanel {
         };
         let header = self.render_header(&repo, cx);
         let op_bar = self.render_in_progress(&repo, cx);
+        if self.op_bar_shown && op_bar.is_none() {
+            crate::ui::hide_tooltip(window, cx);
+        }
+        self.op_bar_shown = op_bar.is_some();
         let views = self.render_views(cx);
         let body = match self.view {
             View::Changes => self.render_changes(&repo, cx),

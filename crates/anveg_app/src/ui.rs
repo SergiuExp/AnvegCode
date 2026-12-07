@@ -9,6 +9,21 @@ use gpui_kit::{
 
 use anveg_core::status::SessionStatus;
 
+/// Hides the window's tooltip, after the current frame.
+///
+/// gpui-cn's buttons hide their tooltip on press but ask for it again on
+/// the next hover update, and a button removed from under the pointer never
+/// hears the hover-leave, so its tooltip stays until something else hides
+/// it. A view that removes buttons the pointer may be on (a bar that goes
+/// away after its own button ran) calls this when it does.
+pub fn hide_tooltip(window: &mut Window, cx: &mut App) {
+    window.defer(cx, |window, cx| {
+        if let Some(overlay) = gpui_cn::TooltipHost::overlay(window, cx) {
+            overlay.update(cx, |overlay, cx| overlay.hide(cx));
+        }
+    });
+}
+
 /// Theme colors used across the app.
 #[derive(Clone, Copy)]
 pub struct Colors {
