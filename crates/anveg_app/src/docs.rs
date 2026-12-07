@@ -543,6 +543,7 @@ impl ProjectWindow {
                 cx.notify();
             }
             WorkspaceEvent::TypeIntoClaude(text) => self.type_into_claude(&text, window, cx),
+            WorkspaceEvent::AskClaude(request) => self.open_ask(*request, window, cx),
             WorkspaceEvent::RunInTerminal(args) => self.run_in_terminal(args, window, cx),
             WorkspaceEvent::Toast(text) => self.toast(text, cx),
             WorkspaceEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),

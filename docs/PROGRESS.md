@@ -1990,3 +1990,69 @@ The owner asked for git rollback: for each modified file in the Files tab, for f
 - [ ] Right-click the project folder ▸ Rollback…: everything is rolled back except untracked files and conflicts.
 - [ ] Git tab ↶: the same, for the repository shown.
 - [ ] An open editor tab of a rolled-back file shows the committed text.
+
+## Ask Claude about selected code (owner's request, 2026-12-07)
+
+The owner asked for a way to select code and ask Claude Code about it, from the right-click menu. Before any code was written, they asked what would be sent. The answer: one line typed into the chosen session, `@path#L40-52 question`. The path is relative to the folder Claude runs in, and the lines are whole lines. Claude Code reads those lines itself. Nothing else about the editor, git or the machine is sent.
+
+**What Claude Code does with it (checked in the installed 2.1.337).**
+- Its own IDE at-mention builds `@${path.relative(cwd, file)}#L${start}-${end} ` (or `#L${n}` for one line), so the app now does exactly that, from the session's own folder.
+- Some sessions attach file contents automatically. Others tell Claude to read the mentioned files with its tools ("File contents are not attached automatically in this session"). Either way, Claude Code reads the file from disk.
+- I could not find in its code whether it attaches only the mentioned lines or more.
+
+**Fixed on the way.** The old ⌘⇧L wrote the path relative to whichever project folder held the file. For a file in an extra folder that pointed at the wrong place, and worktree sessions run in `.claude/worktrees/<name>`. The path is now relative to the session's own folder, with `..` where needed (`files::relative_from`).
+
+**How it works**
+- **Right-click** in an editor tab now shows (native menu on macOS):
+  - **Ask Claude…** (⌘⇧L);
+  - Go to Definition and Show Code Actions (with a language server);
+  - Cut, Copy and Paste (greyed out when they can't apply);
+  - Select All.
+  
+  It replaces gpui-component's built-in menu, which can only be replaced, not extended.
+- The **side-by-side diff** has the same menu (without the language server items) and ⌘⇧L, on either side.
+- The **ask box** opens under the selection's last line (window coordinates from the editor's `range_to_bounds`, kept on screen). Without a position it opens at the top, centred. It has:
+  - a heading, e.g. "Ask Claude about routes.rs, lines 5–8";
+  - a question field;
+  - a **To** picker: the running sessions, then **Start a new session**. Long names are cut; an unnamed session is named after its first message. "New session" was the first label for that last choice, but that is also what an unnamed session is called.
+- **Defaults.** The box picks the shown session if it is running, else the first running one, else Start a new session.
+- **Keys**
+  - **Enter** pastes the message into the session's prompt and presses Enter 150 ms later, so the paste lands first. It then shows the Claude tab.
+  - **⌥Enter** only types it in.
+  - With nothing typed, Enter also only types the mention.
+  - With Start a new session, Enter starts one with the message as its first prompt (`claude … -- <message>`). It needs a question.
+- **Closing.** Esc or a click outside closes the box. Esc puts focus back in the editor.
+- **Unsaved edits.** Asking saves them first if autosave can save them (`autosave_now`). Otherwise, for example with autosave off or the file changed on disk, the selected lines go in the message.
+- **Code in the message.** The same happens for the left side of a diff (the staged version, or the last commit's), for the staged right side, and for unsaved edits on the editable right side. The path is then plain text, not an `@` mention, so Claude Code doesn't attach the different lines from disk:
+
+  ````
+  README.md line 1 (the staged version):
+  ```
+  # api-server
+  ```
+  is this title right?
+  ````
+- The editor's Ask Claude button and Edit ▸ Ask Claude About Selection… open the same box. The one-column diff has no editor, so it has no Ask Claude.
+
+**Tests:**
+- `ask_claude::tests`: a path seen from the main folder and from a worktree, a single line, the message with nothing typed, code in the message, long names cut.
+- `files::tests::relative_from_walks_up_where_needed`.
+
+**Verified (sandbox, Xvfb, with the fake `claude`, which echoes what it receives):**
+- Lines 5–8 selected, right-click: the menu has Ask Claude… first, with its shortcut. The box opened under line 8, reading "Ask Claude about routes.rs, lines 5–8", aimed at the running session. Enter: the session echoed `@src/routes.rs#L5-8 why do these return constants?`.
+- No session running, right-click on line 7 (Cut and Copy greyed out with nothing selected): the box defaulted to Start a new session. Enter started a session with `-- @src/routes.rs#L7 what calls handler_7?` and the Claude tab showed it.
+- ⌥Enter on lines 11–13: `@src/routes.rs#L11-13 and these?` was typed into the prompt and not sent.
+- ⌘⇧L with the cursor on line 5 opened the box for "line 5". Esc closed it, and the next key typed went into the editor.
+- README's diff, right-click on the left (staged) side: the box said "Not on disk as selected (the staged version): the code goes in the message." Enter sent the path, the fenced line and the question.
+- Seen: after ⌥Enter, the next question is added straight after the text left in the prompt (the app can't see what is in the prompt).
+
+**Manual checks (Mac)**
+- [ ] Right-click a selection in a file: a native menu with Ask Claude… at the top, and Cut, Copy, Paste and Select All working as before.
+- [ ] Ask Claude…, type a question, Enter: the Claude tab shows the question sent, and Claude answers about those lines.
+- [ ] ⌥Enter: the mention and question are in Claude's prompt, not sent.
+- [ ] To ▸ Start a new session: a new session starts with the question.
+- [ ] A file in an extra folder: the mention starts with `../` and Claude finds the file.
+- [ ] A worktree session: the mention points at the right file from inside the worktree.
+- [ ] Turn autosave off, edit, Ask Claude: the box says the code goes in the message, and Claude gets your unsaved lines.
+- [ ] In a side-by-side diff, ask about a line on the left: the older version goes in the message.
+- [ ] Esc returns to the editor; a click outside the box closes it.

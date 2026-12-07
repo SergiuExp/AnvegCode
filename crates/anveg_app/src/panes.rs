@@ -619,6 +619,7 @@ impl Render for ProjectWindow {
         let right = self.with_notes(right);
         let status_bar = self.render_status_bar(cx);
         let dialog = self.render_dialog(window, cx);
+        let ask = self.render_ask(cx);
         let toast = self.toast.clone();
         let sidebar_width = self.sidebar_width;
         let logs = self.logs.clone();
@@ -867,6 +868,7 @@ impl Render for ProjectWindow {
                         ),
                 )
             })
+            .children(ask)
             .children(dialog)
     }
 }

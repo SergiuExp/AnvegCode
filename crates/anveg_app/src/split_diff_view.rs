@@ -111,6 +111,9 @@ enum LoadError {
     Failed(String),
 }
 
+/// The key context of a side-by-side diff (⌘⇧L).
+pub const CONTEXT: &str = "SplitDiffView";
+
 pub struct SplitDiffView {
     pub repo: PathBuf,
     pub path: String,
@@ -227,6 +230,35 @@ impl SplitDiffView {
 
     fn file(&self) -> PathBuf {
         self.repo.join(&self.path)
+    }
+
+    /// Ask Claude about the selection on the side that has focus (the
+    /// right one if neither). The working file's lines are mentioned as
+    /// they are on disk; any other version goes in the message.
+    fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(left), Some(right)) = (self.left_state.clone(), self.right_state.clone()) else {
+            return;
+        };
+        let on_left = left.read(cx).focus_handle(cx).contains_focused(window, cx);
+        let (state, why) = if on_left {
+            let why = match self.kind {
+                DiffKind::Staged => "the version in the last commit",
+                DiffKind::Unstaged => "the staged version",
+                // Nothing on the left of a new file.
+                DiffKind::Untracked => return,
+            };
+            (left, Some(why))
+        } else {
+            let why = match self.kind {
+                DiffKind::Staged => Some("the staged version"),
+                DiffKind::Unstaged | DiffKind::Untracked => {
+                    (self.right.text != self.disk_text).then_some("unsaved edits")
+                }
+            };
+            (right, why)
+        };
+        let request = crate::ask_claude::request_from(&state, self.file(), why, cx);
+        cx.emit(WorkspaceEvent::AskClaude(Box::new(request)));
     }
 
     fn labels(&self) -> (&'static str, &'static str) {
@@ -658,7 +690,13 @@ impl SplitDiffView {
             .min_w_0()
             .h_full()
             .relative()
-            .child(Editor::new(state).bordered(false).readonly(read_only).h_full())
+            .child(
+                Editor::new(state)
+                    .bordered(false)
+                    .readonly(read_only)
+                    .context_menu(crate::ask_claude::code_menu(Some(state.clone()), !read_only, false))
+                    .h_full(),
+            )
             .child(
                 canvas(
                     |_, _, _| {},
@@ -1041,7 +1079,11 @@ impl Render for SplitDiffView {
         };
         div()
             .id("split-diff")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::actions::AskClaudeAboutSelection, window, cx| {
+                this.ask_claude(window, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()

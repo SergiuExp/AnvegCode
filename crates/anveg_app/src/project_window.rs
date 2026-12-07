@@ -248,6 +248,8 @@ pub struct ProjectWindow {
     pub github_panel: Option<Entity<GitHubPanel>>,
     pub git_store: Entity<GitStore>,
     pub quick_open: Option<Entity<crate::files_panel::QuickOpen>>,
+    /// The Ask Claude box, while open.
+    pub ask: Option<crate::ask_claude::AskOverlay>,
     /// Find in Files: kept while the project is open, shown while
     /// `find_open`.
     pub find: Option<Entity<crate::find_view::FindView>>,
@@ -485,6 +487,7 @@ impl ProjectWindow {
             github_panel: None,
             git_store,
             quick_open: None,
+            ask: None,
             find: None,
             find_open: false,
             file_index: None,

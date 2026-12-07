@@ -5,6 +5,7 @@
 //! Code UI on the right. See `docs/build-plan.md`.
 
 mod actions;
+mod ask_claude;
 mod activity_view;
 mod app_window;
 mod app_assets;

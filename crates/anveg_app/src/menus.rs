@@ -181,7 +181,7 @@ pub fn install(cx: &App) {
             MenuItem::action("Find File Name…", FindFileName),
             MenuItem::action("Go to Line…", GoToLine),
             MenuItem::action("Format Document", FormatDocument),
-            MenuItem::action("Ask Claude About Selection", AskClaudeAboutSelection),
+            MenuItem::action("Ask Claude About Selection…", AskClaudeAboutSelection),
         ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Claude/Terminal", ToggleTab),

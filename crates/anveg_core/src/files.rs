@@ -406,6 +406,26 @@ pub fn relative_to_roots(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         .find_map(|r| path.strip_prefix(r).ok().map(Path::to_path_buf))
 }
 
+/// `path` as seen from the folder `base` (both absolute), with `..` where
+/// it is outside it, like Node's `path.relative` (which Claude Code uses
+/// for the files an IDE mentions). The same folder gives ".".
+pub fn relative_from(path: &Path, base: &Path) -> PathBuf {
+    let path: Vec<Component> = path.components().collect();
+    let base: Vec<Component> = base.components().collect();
+    let common = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..base.len() {
+        out.push("..");
+    }
+    for c in &path[common..] {
+        out.push(c.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
 /// Check a new file or folder name: one path component, no separators.
 pub fn validate_name(name: &str) -> std::result::Result<&str, &'static str> {
     let name = name.trim();
@@ -463,6 +483,15 @@ pub fn unified_diff(old: &str, new: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_from_walks_up_where_needed() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(relative_from(&p("/a/b/c.rs"), &p("/a")), p("b/c.rs"));
+        assert_eq!(relative_from(&p("/a/x/y.rs"), &p("/a/b")), p("../x/y.rs"));
+        assert_eq!(relative_from(&p("/a/x.rs"), &p("/a/.claude/worktrees/w")), p("../../../x.rs"));
+        assert_eq!(relative_from(&p("/a"), &p("/a")), p("."));
+    }
 
     #[test]
     fn unified_diffs() {

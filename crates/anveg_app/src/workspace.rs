@@ -26,6 +26,8 @@ pub enum WorkspaceEvent {
     /// Type text into the active Claude session's prompt. Never presses
     /// Enter.
     TypeIntoClaude(String),
+    /// Ask Claude about selected code: open the ask box.
+    AskClaude(Box<crate::ask_claude::AskRequest>),
     /// Run a command in a new terminal tab.
     RunInTerminal(Vec<String>),
     /// A short message at the bottom of the window.

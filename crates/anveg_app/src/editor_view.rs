@@ -25,8 +25,9 @@ use futures::StreamExt as _;
 use gpui_cn::prelude::*;
 use gpui_cn::{Input, InputEvent, InputState};
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent as EditorEvent, Position, RopeExt as _, TabSize,
+    Editor, EditorState, InputEvent as EditorEvent, Position, TabSize,
 };
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::text::TextView;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -169,13 +170,6 @@ impl EditorView {
             .as_ref()
             .map(|s| s.read(cx).value().to_string())
             .unwrap_or_default()
-    }
-
-    fn relative_path(&self) -> String {
-        files::relative_to_roots(&self.path, &self.roots)
-            .unwrap_or_else(|| self.path.clone())
-            .display()
-            .to_string()
     }
 
     // -----------------------------------------------------------------
@@ -567,22 +561,30 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Ask Claude about the selected lines (or the cursor's line).
+    /// Ask Claude about the selected lines (or the cursor's line): opens
+    /// the ask box under them. Unsaved edits are saved first when autosave
+    /// may save them; otherwise the selected lines go in the message.
     fn ask_claude(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = &self.state else {
+        let Some(state) = self.state.clone() else {
             return;
         };
-        let s = state.read(cx);
-        let range = s.selected_range();
-        let text = s.text();
-        let start = text.offset_to_position(range.start).line + 1;
-        let mut end_pos = text.offset_to_position(range.end);
-        // A selection ending at the start of a line does not include it.
-        if range.end > range.start && end_pos.character == 0 {
-            end_pos.line = end_pos.line.saturating_sub(1);
-        }
-        let end = (end_pos.line + 1).max(start);
-        cx.emit(WorkspaceEvent::TypeIntoClaude(mention(&self.relative_path(), start, end)));
+        let why = if !self.dirty {
+            None
+        } else if let Some(task) = self.autosave_now(cx) {
+            // Saved before the question can be typed and sent.
+            task.detach();
+            None
+        } else {
+            Some("unsaved edits")
+        };
+        let request = crate::ask_claude::request_from(&state, self.path.clone(), why, cx);
+        cx.emit(WorkspaceEvent::AskClaude(Box::new(request)));
+    }
+
+    /// The right-click menu: Ask Claude…, then the editor's own items.
+    fn context_menu(&self) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
+        let read_only = self.meta.as_ref().is_none_or(|m| m.read_only.is_some());
+        crate::ask_claude::code_menu(self.state.clone(), !read_only, self.lsp.is_some())
     }
 
     // -----------------------------------------------------------------
@@ -925,7 +927,7 @@ impl EditorView {
                     .ghost()
                     .size(ButtonSize::Sm)
                     .label("Ask Claude")
-                    .tooltip("Mention the selected lines in Claude's prompt (⌘⇧L)")
+                    .tooltip("Ask Claude about the selected lines (⌘⇧L, or right-click)")
                     .on_click(cx.listener(|this, _, _, cx| this.ask_claude(cx))),
             )
             .into_any_element()
@@ -972,16 +974,6 @@ impl EditorView {
     }
 }
 
-/// `@path#L10 ` or `@path#L10-20 `: the mention syntax Claude Code
-/// (2.1.331) inserts for a selection in an IDE.
-pub fn mention(relative: &str, start: u32, end: u32) -> String {
-    if start == end {
-        format!("@{relative}#L{start} ")
-    } else {
-        format!("@{relative}#L{start}-{end} ")
-    }
-}
-
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::of(cx);
@@ -1015,6 +1007,7 @@ impl Render for EditorView {
                 Editor::new(state)
                     .bordered(false)
                     .readonly(read_only)
+                    .context_menu(self.context_menu())
                     .h_full()
                     .into_any_element()
             }
@@ -1070,13 +1063,3 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
         )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mentions() {
-        assert_eq!(mention("src/a.rs", 3, 3), "@src/a.rs#L3 ");
-        assert_eq!(mention("src/a.rs", 3, 9), "@src/a.rs#L3-9 ");
-    }
-}
