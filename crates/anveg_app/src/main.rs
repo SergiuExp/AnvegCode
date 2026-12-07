@@ -25,6 +25,7 @@ mod languages;
 mod lsp_manager;
 mod logging;
 mod merge_view;
+mod tooltip_guard;
 mod menus;
 mod model;
 mod commands_view;
@@ -85,6 +86,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         anveg_term::init(cx);
+        tooltip_guard::init(cx);
         // Development aid: ANVEG_THEME=dark|light in debug builds, for
         // machines without a system appearance setting (Linux under Xvfb).
         #[cfg(debug_assertions)]

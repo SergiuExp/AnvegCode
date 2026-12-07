@@ -1909,7 +1909,7 @@ The watcher now also refreshes on changes to those files.
 - Abort… on a merge removed `MERGE_HEAD` and restored the file.
 - A rebase: "Rebasing topic2 · step 1 of 2" with Skip; Skip went to step 2 of 2 and said so. Resolving it in the merge window, then Continue, finished the rebase ("Rebase finished.").
 - Known: when `rebase --skip` stops at the next conflict, git exits 1, so that line in the Git log shows a red ✗ even though nothing went wrong.
-- **Fixed afterwards: the Continue / Commit Merge tooltip stayed on screen** after the bar went away, even once the pointer moved off. gpui-cn's `Button` hides its tooltip on press, then asks for it again on the next hover update. A button removed from under the pointer never gets the hover-leave, so nothing hid it. (gpui-component's own `Button` checks whether its trigger still exists; gpui-cn's `TooltipTrigger` doesn't.) The panel now remembers whether it drew the bar, and when the bar goes away it calls `ui::hide_tooltip`, which hides the window's tooltip overlay through `gpui_cn::TooltipHost` after the frame. Checked in Xvfb: hover until the tooltip shows, click Commit Merge; the bar and the tooltip are both gone, and still gone 3 s later. Other buttons in the app that remove themselves could hit the same gpui-cn behaviour; `ui::hide_tooltip` is there for them.
+- **Fixed afterwards: the Continue / Commit Merge tooltip stayed on screen** after the bar went away, even once the pointer moved off. gpui-cn's `Button` hides its tooltip on press, then asks for it again on the next hover update. A button removed from under the pointer never gets the hover-leave, so nothing hid it. (gpui-component's own `Button` checks whether its trigger still exists; gpui-cn's `TooltipTrigger` doesn't.) The panel now remembers whether it drew the bar, and when the bar goes away it calls `ui::hide_tooltip`, which hides the window's tooltip overlay through `gpui_cn::TooltipHost` after the frame. Checked in Xvfb: hover until the tooltip shows, click Commit Merge; the bar and the tooltip are both gone, and still gone 3 s later. Other buttons could hit the same gpui-cn behaviour: see the next entry.
 
 **Manual checks (Mac)**
 - [ ] Hover Continue / Commit Merge until its tooltip shows, then click it: once the bar goes away, the tooltip is gone too.
@@ -1917,3 +1917,37 @@ The watcher now also refreshes on changes to those files.
 - [ ] Resolve the file under Conflicts, then Commit Merge: History shows the merge commit and the bar is gone.
 - [ ] Start the merge again and Abort…: the files are as before the merge.
 - [ ] `git rebase` onto a branch with conflicts: the bar shows the step; Skip and Continue work, and Abort… puts the branch back.
+
+## Tooltips stay hidden after a click (owner's request, 2026-12-07)
+
+The owner asked to check the other buttons that remove themselves for the stuck tooltip found on Commit Merge.
+
+**What actually causes it.** With temporary prints in a scratch copy of gpui-cn (not committed), clicking Commit Merge logged: hovered, pressed, hovered=false, hovered=true.
+- The press hides the tooltip.
+- The button is disabled while git runs, and reports a hover-leave.
+- Once git is done it is enabled again under the pointer, reports a hover-enter, and asks for its tooltip again.
+- Then the bar is removed. gpui-cn's `TooltipTrigger` has no check for a removed trigger, so nothing ever hides it.
+
+So the problem is not removal alone: the button has to ask for its tooltip again after the click (here, by being disabled and enabled), and then disappear.
+
+**Buttons checked in Xvfb** (hover until the tooltip shows, click, wait 3 s):
+- Commit Merge in the merge in progress bar: stuck (the fix in the previous entry).
+- Use Theirs in the merge window, which writes the file, stages it and closes the tab: no stuck tooltip.
+- + (Mark Resolved) on a conflicted file, which moves the row to Staged: no stuck tooltip. The − (Unstage) that lands under the pointer shows its own tooltip, which is correct.
+
+**The fix for every window (`tooltip_guard.rs`).** A gpui-base `RootPlugin`, registered at start after gpui-cn's, so it is in every window (project windows, Settings, Welcome, Open from GitHub).
+- It listens window-wide, in the capture phase, for a press, then for the pointer moving more than 6 points from where it pressed, or leaving the window.
+- It observes the window's tooltip overlay (`gpui_cn::TooltipHost`). While a press is in effect, it hides any tooltip the overlay is asked to show, in the same update, so it is never drawn.
+- The result is how macOS behaves: after a click, a button's tooltip stays hidden until you move the pointer away. Moving off and back shows it again.
+- The overlay is found on the root's first render (`prepare`), not when the plugin is built, so the order in which plugins are registered doesn't matter. (Looking it up in `new` found nothing: the first version did, and didn't work.)
+- GPUI's own `.tooltip(…)` (used with `LinesTooltip`, e.g. in the status bar) is drawn per frame, so it can't outlive its element and isn't involved.
+- The bar's own `ui::hide_tooltip` call stays as a backup, for when the pointer drifts more than 6 points while still on the button.
+
+**Verified (sandbox, Xvfb):**
+- With the bar's own fix switched off for the test, Commit Merge: the bar and the tooltip were both gone, and stayed gone after moving the pointer away and elsewhere.
+- Refresh in the Git tab: the tooltip shows on hover, is hidden after the click while the pointer rests, and shows again after leaving and coming back.
+
+**Manual checks (Mac)**
+- [ ] Hover a toolbar button until its tooltip shows, click it, keep still: no tooltip. Move off and back: the tooltip shows.
+- [ ] Close a doc tab with its × after its tooltip showed: no tooltip is left behind.
+- [ ] Commit Merge / Continue in the merge in progress bar: no tooltip is left after the bar closes.
