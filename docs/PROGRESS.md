@@ -2106,3 +2106,24 @@ The owner asked what happens to open diff tabs after a commit, when they no long
 - [ ] Edit the right side of a side-by-side diff and roll the file back from Terminal within half a second: the tab stays with your edits and the "changed on disk" banner.
 - [ ] Same with the one-column diff layout (Unified): tabs close and switch the same way.
 - [ ] Quit with a stale diff tab saved, commit from Terminal, relaunch: the tab is gone.
+
+## Diffs open at the first change (owner's request, 2026-12-07)
+
+The owner asked that clicking a changed file show its changes, "ideally as if the result of first next change search". Before this, the side-by-side diff opened at the top of the file, so a change far down meant scrolling or pressing ⌄ first. There was a second oddity too: the first ⌄ went to the *second* change, because the view started out counting itself as on the first.
+
+**How it works**
+- A side-by-side diff (`SplitDiffView`) now scrolls to its first change when it opens, exactly as Next change does: three lines of context above it, both sides lined up. The first ⌄ then goes to the second change.
+- The scroll waits for the editors' first layout, because the line height isn't known before that. Until then the view asks for another frame (`request_animation_frame`).
+- **Only on open.** Reloads after git operations or saves keep your place, and so does showing a tab that is already open. A tab rebuilt as another kind (staged after staging, for example) is a new view, so it opens at its first change.
+- The one-column diff already shows only the changed parts, starting with the first, so it is unchanged.
+
+**Verified (sandbox, Xvfb):**
+- long.txt (200 lines) with lines 120 and 170 changed. Clicking it in the Git tab opened the side-by-side diff showing lines 117–147, line 120 highlighted on both sides.
+- ⌄ went to line 170.
+- The Unified layout showed the two hunks from the top.
+
+**Manual checks (Mac)**
+- [ ] Click a file whose only change is far down: the diff opens on that change.
+- [ ] ⌄ goes to the second change, ⌃ wraps to the last.
+- [ ] Stage a hunk or edit the right side: the view stays where it is.
+- [ ] Switch to another tab and back: the diff stays where you left it.

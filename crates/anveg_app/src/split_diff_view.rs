@@ -138,6 +138,8 @@ pub struct SplitDiffView {
     right_geom: Rc<Cell<PaneGeometry>>,
     gutter_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     current: usize,
+    /// Scroll to the first change once the editors are laid out (on open).
+    jump_to_first: bool,
     focus: FocusHandle,
     save_task: Option<Task<()>>,
     _watch: Option<fswatch::Subscription>,
@@ -206,6 +208,7 @@ impl SplitDiffView {
             right_geom: Rc::default(),
             gutter_bounds: Rc::default(),
             current: 0,
+            jump_to_first: true,
             focus: cx.focus_handle(),
             save_task: None,
             _watch: None,
@@ -642,6 +645,28 @@ impl SplitDiffView {
         cx.notify();
     }
 
+    /// On open, show the first change, as the Next change button would.
+    /// Waits for the first layout: the line height is not known before.
+    fn first_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.jump_to_first || self.loading {
+            return;
+        }
+        let Some(right) = &self.right_state else {
+            if self.error.is_some() {
+                self.jump_to_first = false;
+            }
+            return;
+        };
+        if right.read(cx).line_height().is_none() {
+            window.request_animation_frame();
+            return;
+        }
+        self.jump_to_first = false;
+        if !self.hunks.is_empty() {
+            self.go_to(0, cx);
+        }
+    }
+
     /// Keep the two sides lined up: whichever side the user scrolled leads.
     fn sync_scroll(&self, cx: &mut Context<Self>) {
         let (Some(left), Some(right)) = (&self.left_state, &self.right_state) else {
@@ -959,8 +984,9 @@ fn paint_side(
 }
 
 impl Render for SplitDiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::of(cx);
+        self.first_jump(window, cx);
         self.sync_scroll(cx);
         let (left_label, right_label) = self.labels();
         let count = self.hunks.len();
