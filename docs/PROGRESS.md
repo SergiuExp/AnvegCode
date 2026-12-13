@@ -2288,3 +2288,70 @@ The owner found the Branches tab unclear: names were cut off by three buttons on
 - [ ] Rebase onto main: a toast says it's done.
 - [ ] Publish a new local branch; Push greys out when it has nothing to push.
 - [ ] Delete a branch on origin from the Remote list: it asks first, then the branch is gone from GitHub.
+
+---
+
+## Toolbar commands: the command is checked and completed as you type (owner's request, 2026-12-13)
+
+The owner asked that Toolbar Commands check that a command actually exists, and offer completions.
+
+**Checking.** Under each command field, a line says what each program of the command is:
+- builtins, programs on the login shell's PATH (`make → /usr/bin/make`), and files in the project (`./scripts/deploy.sh (in the project)`) get one muted line with a ✓;
+- a name not on PATH is looked up in the user's interactive login shell (`command -v`), so aliases and functions from its startup files are recognised (`alias ll='ls -la'`). Until the shell answers, it says "Looking for … in your shell…";
+- problems show in red with a warning icon:
+  - "No command named “mkae” was found. Did you mean make?" with a **Use make** button that puts the right name in;
+  - a path that doesn't exist;
+  - a folder, or a file not marked executable (chmod +x).
+
+Every program of the line is checked: those after `&&`, `||`, `;`, `|` and `&`, after `VAR=value` prefixes, and after `sudo`, `time`, `env`, `nohup` and the like. Quoted text and redirections are understood. Words with `$…` or backquotes are not checked. A warning doesn't stop the command from being saved or run.
+
+**Completing.** While the command field has focus, a list under it offers completions for the word before the cursor (when the cursor is at the end):
+- **the program:** builtins and the programs on the PATH that start with what was typed, shortest first, each with its folder;
+- **a path** (`./`, `../`, `~/`, or with a `/`): files and folders in the project; a folder is completed with `/` so its contents come next. Hidden ones only when a dot is typed;
+- **arguments:**
+  - `npm run` / `bun run` / `yarn` / `pnpm` → package.json scripts with what each runs;
+  - `make` → Makefile targets: after the first target, more only once a letter is typed, and none already given;
+  - `just` → justfile recipes;
+  - `cargo`, `git`, `go`, `swift`, `npm`, `bun`, `yarn`, `pnpm` → their common subcommands, each with a short description;
+  - a file after `>`.
+
+**Keys.** ↑/↓ choose, Tab or ↩ complete, Esc closes. A click also completes. Choosing a program or subcommand adds a space and shows what can come next: `make ` lists the targets, `npm run ` the scripts. With the list closed, ↩ saves the field as before.
+
+**Code**
+- `anveg_core::shell_command` (new):
+  - `split` and `programs` read a command line;
+  - `check(program, &Index)` → `Found` (Builtin, OnPath, File, NotExecutable, NoSuchFile, or Missing with the closest name: one edit for names of 4 letters or fewer, two for longer, swaps counted as one);
+  - `complete(line, &Index)`;
+  - `Index::build` collects the PATH's executables, package.json scripts (sorted by name), Makefile targets and justfile recipes;
+  - `shell_knows` asks the shell, passing the name as an argument, never inside the script.
+- `commands_view.rs`:
+  - the index is built in the background when the tab opens, and again when a command field gets focus and the index is more than 15 s old;
+  - checking and completing run in the background on each change, and the newest result wins;
+  - a shell lookup runs 0.7 s after typing stops on a name, once per name;
+  - the keys are taken with `capture_action` (MoveUp, MoveDown, IndentInline, Enter, Escape) only while the list is open;
+  - the list is drawn with `deferred(anchored())`, so it sits above the rows below.
+
+**Tests** (`shell_command::tests`):
+- the programs of lines with `&&`, pipes, `;`, `&`, `sudo -E`, `time`, `2>&1`, `VAR=1`, quotes, `$EDITOR` and subshells;
+- checks: builtin, on PATH, a project script, a non-executable file, a missing file, typos (carg → cargo, cagro → cargo, gti → git), and an unknown name;
+- Makefile, justfile and package.json parsing;
+- completions: programs (with builtins), subcommands, scripts with details, make targets (not again after one; not one already given), just recipes, paths (folders, hidden files, after `>`), nothing inside quotes;
+- asking `/bin/sh`: `sh` is known, an unknown name isn't, and `x; touch pwned` runs nothing.
+
+**Verified (sandbox, Xvfb)**, with a test project that has a Makefile, a package.json and `scripts/deploy.sh`:
+- **On opening:** "echo building; sleep 20; echo done" showed "✓ echo (shell builtin) · sleep → /usr/bin/sleep".
+- **Typing `ma`** listed man, make, mawk… with their folders. ↓ then Tab gave `make `, and the targets appeared at once (all, build, test, lint). Clicking `test` gave `make test`, which was saved to projects.json.
+- **`mkae test`** showed "No command named “mkae” was found. Did you mean make?". **Use make** fixed it, and the check line then read "make → /usr/bin/make".
+- **`ll && ./scr`**, with `alias ll='ls -la'` in the test home's .bash_profile:
+  - `./scripts/` was offered; ↩ took it and `./scripts/deploy.sh` was offered next; Tab took it;
+  - the line read "✓ alias ll='ls -la' · ./scripts/deploy.sh (in the project)".
+- **`npm run `** listed dev, build and preview with "vite", "vite build" and "vite preview". (They then came in the file's order; they are now sorted by name, as the full build's JSON parser keeps the file's order and the core tests' doesn't.)
+
+**Manual checks (Mac)**
+- [ ] Toolbar Commands: each existing command shows where its programs are (e.g. `cargo → ~/.cargo/bin/cargo`, with your zsh PATH).
+- [ ] Type `carg`: "Did you mean cargo?" appears once you stop typing, and Use cargo fixes it.
+- [ ] An alias or function from ~/.zshrc is recognised (after a moment).
+- [ ] Typing `car` offers cargo; Tab, then the cargo subcommands; ↩ completes; Esc closes; ↩ with the list closed saves the field.
+- [ ] `npm run ` lists the package.json scripts, and `make ` the Makefile targets.
+- [ ] `./` lists the project's files; choosing a folder lists its contents next.
+- [ ] The list draws over the next command's row, not under it.

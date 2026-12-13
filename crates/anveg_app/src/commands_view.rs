@@ -2,8 +2,16 @@
 //! project's toolbar commands. Changes are saved as you go (text fields on
 //! Enter or when they lose focus).
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anveg_core::claude_env;
 use anveg_core::command_icons::{self, ICONS, NO_ICON};
 use anveg_core::config::ProjectCommand;
+use anveg_core::shell_command::{self, Completions, Found, Index};
+use gpui_kit::base::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_cn::prelude::*;
 use gpui_cn::{Input, InputEvent, InputState, Popover, Switch};
 use gpui_kit::{
@@ -34,8 +42,20 @@ struct Row {
     error: Option<SharedString>,
     /// A save waiting for typing to stop, per field.
     saves: [Option<Task<()>>; 3],
+    /// What each program of the command is (for the line under it), for
+    /// the text in `checked_text`.
+    checks: Vec<(shell_command::Word, Found)>,
+    checked_text: String,
+    /// Completions for the word being typed, and the highlighted one.
+    suggest: Option<(Completions, usize)>,
+    /// Checking and completing the text as typed (the newest wins).
+    assist: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
+
+/// What the user's shell said about a name not on `PATH`: `Some(what
+/// command -v printed)`, `None` when it doesn't know it either.
+type ShellAnswer = Option<String>;
 
 pub struct CommandsView {
     project: Uuid,
@@ -44,9 +64,21 @@ pub struct CommandsView {
     focus_row: Option<String>,
     /// The command whose icon picker is open.
     icon_picker: Option<String>,
+    /// The programs on the login shell's `PATH` and the project's scripts,
+    /// for checking and completing commands; rebuilt when a command field
+    /// gets focus and this is older than [`INDEX_FRESH`].
+    index: Option<(Arc<Index>, Instant)>,
+    indexing: Option<Task<()>>,
+    /// Names asked of the user's shell (aliases, functions), and names
+    /// being asked.
+    shell_answers: HashMap<String, ShellAnswer>,
+    asking: HashMap<String, Task<()>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
+
+/// How long the program index is used before it is built again.
+const INDEX_FRESH: Duration = Duration::from_secs(15);
 
 impl EventEmitter<WorkspaceEvent> for CommandsView {}
 
@@ -69,10 +101,15 @@ impl CommandsView {
             rows: Vec::new(),
             focus_row: None,
             icon_picker: None,
+            index: None,
+            indexing: None,
+            shell_answers: HashMap::new(),
+            asking: HashMap::new(),
             focus: cx.focus_handle(),
             _subs: subs,
         };
         this.sync_rows(window, cx);
+        this.refresh_index(cx);
         this
     }
 
@@ -125,15 +162,30 @@ impl CommandsView {
             (&shortcut, Field::Shortcut),
         ] {
             let id = c.id.clone();
-            subs.push(cx.subscribe(state, move |this, _, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.cancel_save(&id, field);
-                    this.apply(&id, field, cx);
+            subs.push(cx.subscribe(state, move |this, _, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.cancel_save(&id, field);
+                        this.apply(&id, field, cx);
+                    }
+                    // Saved a moment after typing stops (the field may never
+                    // report losing focus).
+                    InputEvent::Change => this.schedule_save(&id, field, cx),
+                    InputEvent::Focus => {}
                 }
-                // Saved a moment after typing stops (the field may never
-                // report losing focus).
-                InputEvent::Change => this.schedule_save(&id, field, cx),
-                _ => {}
+                if field == Field::Command {
+                    match event {
+                        InputEvent::Change => this.assist(&id, true, cx),
+                        InputEvent::Focus => {
+                            if this.index.as_ref().is_none_or(|(_, at)| at.elapsed() > INDEX_FRESH) {
+                                this.refresh_index(cx);
+                            }
+                            this.assist(&id, true, cx);
+                        }
+                        InputEvent::Blur => this.close_suggestions(&id, cx),
+                        InputEvent::PressEnter { .. } => {}
+                    }
+                }
             }));
         }
         Row {
@@ -143,8 +195,383 @@ impl CommandsView {
             shortcut,
             error: None,
             saves: Default::default(),
+            checks: Vec::new(),
+            checked_text: String::new(),
+            suggest: None,
+            assist: None,
             _subs: subs,
         }
+    }
+
+    // -----------------------------------------------------------------
+    // Checking and completing the command as it is typed
+    // -----------------------------------------------------------------
+
+    fn project_dir(&self, cx: &App) -> Option<PathBuf> {
+        model(cx).read(cx).projects.get(self.project).map(|p| p.main_folder.clone())
+    }
+
+    /// The environment commands run in (the login shell's, once captured).
+    fn shell_env(cx: &App) -> claude_env::EnvMap {
+        claude_env::child_env(model(cx).read(cx).child_env.as_ref())
+    }
+
+    /// Build the index of programs and project scripts in the background,
+    /// then check every command again.
+    fn refresh_index(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.project_dir(cx) else {
+            return;
+        };
+        let env = Self::shell_env(cx);
+        let path = env.get("PATH").cloned();
+        let home = env.get("HOME").map(PathBuf::from);
+        let task = cx.background_spawn(async move { Index::build(&dir, path.as_deref(), home.as_deref()) });
+        self.indexing = Some(cx.spawn(async move |this, cx| {
+            let index = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.index = Some((Arc::new(index), Instant::now()));
+                this.indexing = None;
+                let ids: Vec<String> = this.rows.iter().map(|r| r.id.clone()).collect();
+                for id in ids {
+                    this.assist(&id, false, cx);
+                }
+            });
+        }));
+    }
+
+    /// Check the programs of a command (and, with `complete`, find
+    /// completions for the word before the cursor), in the background.
+    fn assist(&mut self, id: &str, complete: bool, cx: &mut Context<Self>) {
+        let Some((index, _)) = self.index.clone() else {
+            return;
+        };
+        let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        let state = row.command.read(cx);
+        let text = state.value().to_string();
+        let at_end = state.cursor() >= text.len();
+        let line = text.clone();
+        let task = cx.background_spawn(async move {
+            let checks: Vec<(shell_command::Word, Found)> = shell_command::programs(&line)
+                .into_iter()
+                .map(|w| {
+                    let found = shell_command::check(&w.text, &index);
+                    (w, found)
+                })
+                .collect();
+            let completions = (complete && at_end).then(|| shell_command::complete(&line, &index));
+            (checks, completions)
+        });
+        let key = id.to_owned();
+        row.assist = Some(cx.spawn(async move |this, cx| {
+            let (checks, completions) = task.await;
+            let _ = this.update(cx, |this, cx| this.assisted(&key, text, checks, complete, completions, cx));
+        }));
+    }
+
+    fn assisted(
+        &mut self,
+        id: &str,
+        text: String,
+        checks: Vec<(shell_command::Word, Found)>,
+        complete: bool,
+        completions: Option<Completions>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        if *row.command.read(cx).value() != *text {
+            return;
+        }
+        if complete {
+            row.suggest = completions.filter(|c| !c.items.is_empty()).map(|c| (c, 0));
+        }
+        let missing: Vec<String> = checks
+            .iter()
+            .filter(|(_, f)| matches!(f, Found::Missing { .. }))
+            .map(|(w, _)| w.text.clone())
+            .collect();
+        row.checks = checks;
+        row.checked_text = text;
+        for name in missing {
+            self.ask_shell(name, cx);
+        }
+        cx.notify();
+    }
+
+    /// A name not on `PATH` may be an alias or a function: ask the user's
+    /// shell, once typing has stopped on it.
+    fn ask_shell(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.shell_answers.contains_key(&name) || self.asking.contains_key(&name) {
+            return;
+        }
+        let Some(dir) = self.project_dir(cx) else {
+            return;
+        };
+        let env = Self::shell_env(cx);
+        let key = name.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            let wanted = this
+                .update(cx, |this, _| {
+                    this.rows.iter().any(|r| {
+                        r.checks
+                            .iter()
+                            .any(|(w, f)| w.text == name && matches!(f, Found::Missing { .. }))
+                    })
+                })
+                .unwrap_or(false);
+            if !wanted {
+                let _ = this.update(cx, |this, _| this.asking.remove(&name));
+                return;
+            }
+            let asked = name.clone();
+            let answer = cx
+                .background_spawn(async move {
+                    let shell = claude_env::user_shell();
+                    shell_command::shell_knows(&shell, &env, &dir, &asked, Duration::from_secs(8))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.shell_answers.insert(name.clone(), answer);
+                this.asking.remove(&name);
+                cx.notify();
+            });
+        });
+        self.asking.insert(key, task);
+    }
+
+    fn close_suggestions(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.id == id)
+            && row.suggest.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Move the highlight in the open suggestions; false when none are open.
+    fn step_suggestion(&mut self, id: &str, by: isize, cx: &mut Context<Self>) -> bool {
+        let Some((c, selected)) = self.rows.iter_mut().find(|r| r.id == id).and_then(|r| r.suggest.as_mut()) else {
+            return false;
+        };
+        let n = c.items.len() as isize;
+        *selected = (*selected as isize + by).rem_euclid(n.max(1)) as usize;
+        cx.notify();
+        true
+    }
+
+    /// Put the chosen completion in place of the word being typed; false
+    /// when none are open.
+    fn accept_suggestion(&mut self, id: &str, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        let Some((c, selected)) = row.suggest.take() else {
+            return false;
+        };
+        let Some(item) = c.items.get(choice.unwrap_or(selected)) else {
+            return false;
+        };
+        let state = row.command.read(cx);
+        let text = state.value().to_string();
+        let cursor = state.cursor().min(text.len());
+        let (Some(before), Some(after)) = (text.get(..c.from), text.get(cursor..)) else {
+            return false;
+        };
+        let space = if item.space && !after.starts_with(' ') { " " } else { "" };
+        let new = format!("{before}{}{space}{after}", item.insert);
+        self.set_command_text(id, new, window, cx);
+        true
+    }
+
+    /// Replace the command field's text as if typed: saved, checked and
+    /// completed again.
+    fn set_command_text(&mut self, id: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let state = row.command.clone();
+        state.update(cx, |s, cx| {
+            s.replace_all(text, window, cx);
+            s.focus(window, cx);
+        });
+        self.schedule_save(id, Field::Command, cx);
+        self.assist(id, true, cx);
+    }
+
+    /// "Use cargo" for a mistyped "carg": the word is replaced.
+    fn use_name(&mut self, id: &str, word: &shell_command::Word, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let text = row.command.read(cx).value().to_string();
+        let (Some(before), Some(after)) = (text.get(..word.start), text.get(word.end..)) else {
+            return;
+        };
+        let new = format!("{before}{name}{after}");
+        self.set_command_text(id, new, window, cx);
+        self.close_suggestions(id, cx);
+    }
+
+    /// The line under the command: where each program is, or what is
+    /// wrong with it.
+    fn render_checks(&self, row: &Row, text: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if text.trim().is_empty() || row.checked_text != text || row.checks.is_empty() {
+            return None;
+        }
+        let c = Colors::of(cx);
+        let home = self.index.as_ref().and_then(|(i, _)| i.home.clone());
+        let short = |p: &std::path::Path| match home.as_ref().and_then(|h| p.strip_prefix(h).ok()) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => p.display().to_string(),
+        };
+        let mut fine: Vec<String> = Vec::new();
+        let mut lines: Vec<AnyElement> = Vec::new();
+        let project = self.index.as_ref().map(|(i, _)| i.project.clone());
+        let mut seen = std::collections::HashSet::new();
+        for (i, (word, found)) in row.checks.iter().enumerate() {
+            let name = word.text.as_str();
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
+            // The word being completed: judged once it is chosen.
+            if row.suggest.is_some() && word.end == text.len() && found.is_problem() {
+                continue;
+            }
+            let problem = |text: String, fix: Option<AnyElement>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(c.destructive)
+                    .child(Icon::from(gpui_kit::assets::IconName::TriangleAlert).size_3p5())
+                    .child(div().min_w_0().child(text))
+                    .children(fix)
+                    .into_any_element()
+            };
+            match found {
+                Found::Builtin => fine.push(format!("{name} (shell builtin)")),
+                Found::OnPath(p) => fine.push(format!("{name} → {}", short(p))),
+                Found::File(p) if project.as_ref().is_some_and(|d| p.starts_with(d)) => {
+                    fine.push(format!("{name} (in the project)"))
+                }
+                Found::File(p) => fine.push(format!("{name} → {}", short(p))),
+                Found::NotExecutable(_) => lines.push(problem(
+                    format!("{name} can't be run: it is a folder, or a file not marked executable (chmod +x)."),
+                    None,
+                )),
+                Found::NoSuchFile(p) => lines.push(problem(format!("{name} doesn't exist ({}).", short(p)), None)),
+                Found::Missing { suggestion } => match self.shell_answers.get(name) {
+                    Some(Some(answer)) if answer.starts_with("alias ") => fine.push(answer.clone()),
+                    Some(Some(answer)) if answer == name => fine.push(format!("{name} (a shell function)")),
+                    Some(Some(answer)) => fine.push(format!("{name} → {answer}")),
+                    Some(None) => {
+                        let fix = suggestion.as_ref().map(|s| {
+                            let (id, word, s2) = (row.id.clone(), word.clone(), s.clone());
+                            Button::new(SharedString::from(format!("use-{}-{i}", row.id)))
+                                .outline()
+                                .size(ButtonSize::Xs)
+                                .label(format!("Use {s}"))
+                                .on_click(cx.listener(move |this, _, window, cx| this.use_name(&id, &word, &s2, window, cx)))
+                                .into_any_element()
+                        });
+                        let hint = match suggestion {
+                            Some(s) => format!("No command named “{name}” was found. Did you mean {s}?"),
+                            None => format!("No command named “{name}” was found: it isn't installed, or isn't on your shell's PATH."),
+                        };
+                        lines.push(problem(hint, fix));
+                    }
+                    None => lines.push(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_foreground)
+                            .child(format!("Looking for {name} in your shell…"))
+                            .into_any_element(),
+                    ),
+                },
+            }
+        }
+        if !fine.is_empty() {
+            lines.insert(
+                0,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(c.muted_foreground)
+                    .child(Icon::from(gpui_kit::assets::IconName::CircleCheck).size_3p5())
+                    .child(div().min_w_0().truncate().child(fine.join("  ·  ")))
+                    .into_any_element(),
+            );
+        }
+        Some(div().flex().flex_col().gap_1().children(lines).into_any_element())
+    }
+
+    /// The completions under the command field, drawn above everything.
+    fn render_suggestions(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (completions, selected) = row.suggest.as_ref()?;
+        let c = Colors::of(cx);
+        let items = completions.items.iter().enumerate().map(|(i, item)| {
+            let id = row.id.clone();
+            div()
+                .id(SharedString::from(format!("sugg-{}-{i}", row.id)))
+                .px_2()
+                .py_0p5()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(i == *selected, |el| el.bg(c.selected_row))
+                .hover(|el| el.bg(c.accent.opacity(0.5)))
+                .child(div().flex_none().text_sm().child(item.insert.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(c.muted_foreground)
+                        .child(item.detail.clone().unwrap_or_default()),
+                )
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.accept_suggestion(&id, Some(i), window, cx);
+                    }),
+                )
+        });
+        let list = div()
+            .w(px(420.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(c.border)
+            .bg(c.background)
+            .shadow_md()
+            .children(items)
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(c.muted_foreground)
+                    .child("↑↓ to choose · Tab or ↩ to complete · Esc to close"),
+            )
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        Some(
+            div()
+                .h_0()
+                .child(gpui_kit::deferred(gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(list)).with_priority(1))
+                .into_any_element(),
+        )
     }
 
     fn update(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Vec<ProjectCommand>)) {
@@ -343,7 +770,52 @@ impl CommandsView {
         cx.emit(WorkspaceEvent::Prompt(prompt));
     }
 
-    fn render_row(&self, i: usize, row: &Row, command: &ProjectCommand, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The command field: completions while it has focus (↑↓, Tab or ↩,
+    /// Esc), and under it what each program of the command is.
+    fn render_command_field(&self, row: &Row, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let text = row.command.read(cx).value().to_string();
+        let key = |id: &String| id.clone();
+        let (down, up, tab, enter, esc) = (key(&row.id), key(&row.id), key(&row.id), key(&row.id), key(&row.id));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                if this.step_suggestion(&down, 1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                if this.step_suggestion(&up, -1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                if this.accept_suggestion(&tab, None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
+                if this.accept_suggestion(&enter, None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                let open = this.rows.iter().any(|r| r.id == esc && r.suggest.is_some());
+                if open {
+                    this.close_suggestions(&esc, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Input::new(&row.command))
+            .children(if focused { self.render_suggestions(row, cx) } else { None })
+            .children(self.render_checks(row, &text, cx))
+            .into_any_element()
+    }
+
+    fn render_row(&self, i: usize, row: &Row, command: &ProjectCommand, count: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::of(cx);
         let id = row.id.clone();
         let (run, up, down, del, tb, nt) = (
@@ -382,10 +854,10 @@ impl CommandsView {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
-                    .child(label("Command"))
-                    .child(div().flex_1().child(Input::new(&row.command))),
+                    .child(label("Command").pt(px(6.)))
+                    .child(self.render_command_field(row, focused, cx)),
             )
             .child(
                 div()
@@ -474,17 +946,23 @@ impl CommandsView {
 }
 
 impl Render for CommandsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::of(cx);
         let commands = self.commands(cx);
         let count = self.rows.len();
+        let focused: Option<String> = self
+            .rows
+            .iter()
+            .find(|r| r.command.read(cx).focus_handle(cx).is_focused(window))
+            .map(|r| r.id.clone());
         let rows: Vec<AnyElement> = self
             .rows
             .iter()
             .enumerate()
             .filter_map(|(i, row)| {
                 let command = commands.iter().find(|c| c.id == row.id)?;
-                Some(self.render_row(i, row, command, count, cx))
+                let has_focus = focused.as_deref() == Some(row.id.as_str());
+                Some(self.render_row(i, row, command, count, has_focus, cx))
             })
             .collect();
         div()
