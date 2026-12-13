@@ -2229,3 +2229,62 @@ The tab strip wraps each document tab in a `ContextMenu` with its own `MenuState
 - [ ] Close All Diff Tabs closes git diffs and commits and leaves files open.
 - [ ] With autosave off and two files edited, Close All Tabs asks once; Cancel keeps both, Don't Save closes them without saving.
 - [ ] A tab shown in the split pane closes there too.
+
+---
+
+## Branches: a tidy list and a menu for each branch (owner's request, 2026-12-13)
+
+The owner found the Branches tab unclear: names were cut off by three buttons on every row, only a small ● marked the current branch, and clicking a row switched to it with no warning. The owner chose to keep the list and tidy it, to open a menu on click (as IntelliJ IDEA's branch popup does), and which actions it offers.
+
+**The list**
+- Each row shows the full branch name, a **current** tag on the checked-out branch (which is also highlighted), ↑ commits to push and ↓ commits to pull against its upstream, **upstream gone** when the remote branch was deleted, and the last commit's age and subject.
+- No buttons on the rows. A ⋯ at the end shows there is a menu. **Clicking or right-clicking a row opens the branch's menu** at the pointer; nothing happens until an item is chosen.
+- New Branch… stays at the top, with a hint "Click a branch for its actions".
+
+**The menu** (icons on every item)
+- **Another local branch X:** Switch to X; New Branch from X…; Merge X into *current*; Rebase *current* onto X; Push X (or **Publish X** when it has no upstream or its upstream is gone; greyed out with nothing to push or no remote); Rename X…; Delete X… (red).
+- **The current branch:** New Branch from it…; Push / Publish; Rename….
+- **A remote branch origin/X:** Switch to X (a local branch tracking it); New Branch from origin/X…; Merge; Rebase; **Delete X on origin…** (red, asks first).
+
+**What the actions do**
+- **Switch takes uncommitted changes along.** Git carries them itself when it can. When the other branch changed the same files, they are saved in the stash, the switch is made, and they are put back ("Switched to X. Your uncommitted changes came along."). Where they clash with the other branch, the files are left under Conflicts with a "Switched to X, but some of your changes clash" notice (Merge… / Later), and the stash keeps a copy.
+- **Merge X into current** (`git merge --no-edit --autostash`). When it's done, it asks **"Merged X into current — delete X?"** with Keep or Delete. A local branch is deleted with the safe `git branch -d`; a remote one is deleted on its remote. The offer is not made for long-lived branches (main, master, develop, development, trunk) or for the branch the current one tracks (that merge is a pull). If the current branch already had everything, it says so ("current already has X") and still offers to delete.
+- **Rebase current onto X** (`git rebase --autostash`) gives a toast when it's done.
+- **Conflicts.** A merge or rebase that stops at conflicts says so, explains that the uncommitted changes are put aside until it is finished or aborted, and shows Git ▸ Changes, where the amber bar has Abort and Commit Merge / Continue. If the uncommitted changes clash when put back, the usual clash notice appears.
+- **Push / Publish another branch** pushes it to the branch it tracks (by name there, `X:Y` if different), or publishes it to origin (or the first remote) with `--set-upstream`. **Delete on origin** runs `git push origin --delete X`. Both run like Push, with progress, Cancel, the Git log and the Activity log.
+
+**Code**
+- `anveg_core::git`:
+  - `Branch` has `ahead`, `behind` and `upstream_gone` (from `%(upstream:track)`);
+  - `NetworkOp::PushBranch` / `DeleteRemoteBranch`;
+  - `merge_branch`, `rebase_onto` → `Integrated` (Done, UpToDate, Stopped, ChangesClash);
+  - `switch_keeping` → `Switched` (Done, Carried, Clashed);
+  - `unmerged_paths` and `split_remote_branch` (longest remote name first).
+- `anveg_app/src/git_panel/branches.rs` (new): the list, the menu (`actions(b)` decides the items), and the actions. The panel draws the menu through one `ContextMenu` around the list; the rows open it with `MenuState::open` at the pointer.
+- `clash_prompt_for` gives the clash notice its wording for a switch, merge or rebase.
+- Four icons were added to `app_assets.rs`: ArrowRightLeft, GitMerge, GitPullRequestArrow and CloudUpload. The bundled-icon test now also reads files in sub-folders; it caught them missing.
+
+**Tests**
+- `git::tests::branch_tracking_and_remote_names`: ahead/behind/gone parsing, `split_remote_branch` with a remote name containing "/", and the push / delete arguments.
+- `git::tests::merging_and_rebasing_branches`: a merge keeps uncommitted changes; merging again is UpToDate; a conflicting merge stops with the file listed; a rebase.
+- `git::tests::switching_takes_changes_along`: Done, Carried (stash emptied, the other branch's change and yours both in the file), and Clashed.
+- `branches::tests::menus_and_delete_offers`: the items for current, local and remote branches; push / publish; when deleting is offered.
+
+**Verified (sandbox, Xvfb)**, in a repository on feature-x with an edited src/main.rs and untracked files:
+- The list showed full names (bugfix/login, release/1.2, topic/search), "current ↑1" on feature-x, and ⋯ on each row. Clicking topic/search opened its menu at the pointer, with every icon drawn.
+- **Merge topic/search into feature-x**: fast-forwarded (↑2), src/main.rs still edited; "Merged topic/search into feature-x" offered Delete, which ran `git branch -d topic/search`.
+- **Switch to main** (main changed the same lines of src/main.rs): on main, src/main.rs conflicted, the stash kept "Anveg: your changes while switching to main", and the notice read "Switched to main, but some of your changes clash".
+- **Merge clash into feature-x** (both changed README.md): stopped with README.md under Conflicts and the Merging bar shown. Abort put src/main.rs back as edited.
+- **Publish bugfix/login**: `git push --set-upstream origin bugfix/login`; origin/bugfix/login appeared under Remote.
+- **Right-click origin/bugfix/login ▸ Delete bugfix/login on origin…**: after the question, the branch was gone from the remote and the local branch showed "upstream gone". (The toast then said "sent 0 commits"; it now says "Deleted bugfix/login on origin.")
+- **Switch to remote-only** from origin/remote-only: a local remote-only branch tracking it was created and checked out.
+
+**Manual checks (Mac)**
+- [ ] Git ▸ Branches: full names, "current" on the checked-out branch, ↑/↓ counts, ⋯ on each row.
+- [ ] Clicking a row and right-clicking it both open its menu at the pointer; Esc or clicking elsewhere closes it, and nothing has changed.
+- [ ] Switch to another branch with an edited file the other branch also changed: you arrive with your edit (or a clash notice if the same lines changed).
+- [ ] Merge a finished feature branch: it's merged, and "delete it?" deletes it; merging main into a branch doesn't offer to delete main.
+- [ ] Merge a conflicting branch: the notice, the amber bar, and Abort brings your uncommitted changes back.
+- [ ] Rebase onto main: a toast says it's done.
+- [ ] Publish a new local branch; Push greys out when it has nothing to push.
+- [ ] Delete a branch on origin from the Remote list: it asks first, then the branch is gone from GitHub.

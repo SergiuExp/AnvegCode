@@ -38,7 +38,9 @@ impl Op {
         match op {
             NetworkOp::Fetch => Self::Fetch,
             NetworkOp::Pull { .. } => Self::Pull,
-            NetworkOp::Push { .. } => Self::Push,
+            NetworkOp::Push { .. } | NetworkOp::PushBranch { .. } | NetworkOp::DeleteRemoteBranch { .. } => {
+                Self::Push
+            }
         }
     }
 

@@ -40,6 +40,8 @@ use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 use anveg_core::path_tree::{self, TreeItem};
 
+mod branches;
+
 // ---------------------------------------------------------------------
 // The store
 // ---------------------------------------------------------------------
@@ -430,6 +432,24 @@ fn matters(path: &Path, git_dir: &Path) -> bool {
 /// After Update Project: your kept changes and the update changed the same
 /// lines.
 fn clash_prompt(panel: gpui_kit::WeakEntity<GitPanel>, repo: PathBuf, files: Vec<String>) -> Prompt {
+    clash_prompt_for(
+        panel,
+        repo,
+        files,
+        "Updated, but some of your changes clash",
+        "The project is up to date and your uncommitted changes are back, except where you and the update changed the same lines",
+    )
+}
+
+/// Uncommitted changes were put back after an operation, and clashed:
+/// `lead` says what happened, up to "…the same lines".
+fn clash_prompt_for(
+    panel: gpui_kit::WeakEntity<GitPanel>,
+    repo: PathBuf,
+    files: Vec<String>,
+    title: &str,
+    lead: &str,
+) -> Prompt {
     let n = files.len();
     let list = files
         .iter()
@@ -440,9 +460,9 @@ fn clash_prompt(panel: gpui_kit::WeakEntity<GitPanel>, repo: PathBuf, files: Vec
     let more = if n > 5 { format!("\n…and {} more", n - 5) } else { String::new() };
     let first = files.first().cloned().unwrap_or_default();
     Prompt::new(
-        "Updated, but some of your changes clash",
+        title.to_owned(),
         format!(
-            "The project is up to date and your uncommitted changes are back, except where you and the update changed the same lines, in {}:\n{list}{more}\n\nThey are under Conflicts in Git ▸ Changes; click one to merge it. Git also kept a copy of your changes in Stash.",
+            "{lead}, in {}:\n{list}{more}\n\nThey are under Conflicts in Git ▸ Changes; click one to merge it. Git also kept a copy of your changes in Stash.",
             if n == 1 { "this file".to_owned() } else { format!("{n} files") }
         ),
     )
@@ -500,6 +520,8 @@ pub struct GitPanel {
     /// Filling the field from code (a draft, Recent, Amend), not typing.
     filling: bool,
     recent_menu: Entity<gpui_cn::MenuState>,
+    /// A branch's menu (Branches tab), opened by clicking the row.
+    branch_menu: Entity<gpui_cn::MenuState>,
     /// Rows left out of the next commit (unchecked), by [`row_key`]. Every
     /// row is checked unless listed here.
     excluded: std::collections::HashSet<String>,
@@ -512,6 +534,8 @@ pub struct GitPanel {
     /// tooltip of the button that finished it is hidden (`ui::hide_tooltip`).
     op_bar_shown: bool,
     branches: Vec<Branch>,
+    /// The repository's remotes, loaded with the branches.
+    remotes: Vec<String>,
     commits: Vec<Commit>,
     stashes: Vec<Stash>,
     focus: FocusHandle,
@@ -535,9 +559,11 @@ impl GitPanel {
                 .auto_grow(3, 12)
         });
         let recent_menu = cx.new(gpui_cn::MenuState::new);
+        let branch_menu = cx.new(gpui_cn::MenuState::new);
         // The shown repository's unfinished message, once the panel exists.
         cx.defer_in(window, |this: &mut Self, window, cx| this.sync_draft(window, cx));
         let subs = vec![
+            cx.observe(&branch_menu, |_, _, cx| cx.notify()),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_draft(window, cx);
                 this.prune_excluded(cx);
@@ -568,6 +594,7 @@ impl GitPanel {
             draft_repo: None,
             filling: false,
             recent_menu,
+            branch_menu,
             excluded: std::collections::HashSet::new(),
             collapsed: std::collections::HashSet::new(),
             amend: false,
@@ -575,6 +602,7 @@ impl GitPanel {
             network: None,
             op_bar_shown: false,
             branches: Vec::new(),
+            remotes: Vec::new(),
             commits: Vec::new(),
             stashes: Vec::new(),
             focus: cx.focus_handle(),
@@ -1138,12 +1166,19 @@ impl GitPanel {
         let git = model(cx).read(cx).git();
         let label = match &op {
             NetworkOp::Fetch | NetworkOp::Pull { .. } => "Updating",
-            NetworkOp::Push { .. } => "Pushing",
+            NetworkOp::Push { .. } | NetworkOp::PushBranch { .. } => "Pushing",
+            NetworkOp::DeleteRemoteBranch { .. } => "Deleting",
         }
         .to_owned();
         let done = match &op {
             NetworkOp::Fetch | NetworkOp::Pull { .. } => "Project updated",
-            NetworkOp::Push { .. } => "Pushed",
+            NetworkOp::Push { .. } | NetworkOp::PushBranch { .. } => "Pushed",
+            NetworkOp::DeleteRemoteBranch { .. } => "Deleted",
+        };
+        // A deletion sends no commits: it says what went.
+        let deleted = match &op {
+            NetworkOp::DeleteRemoteBranch { remote, branch } => Some(format!("Deleted {branch} on {remote}.")),
+            _ => None,
         };
         // The first push publishes the branch.
         let op = match op {
@@ -1226,7 +1261,9 @@ impl GitPanel {
                         cx.emit(WorkspaceEvent::Prompt(clash_prompt(cx.entity().downgrade(), root, clashed)))
                     }
                     Ok(_) => cx.emit(WorkspaceEvent::Toast(
-                        format!("{done}: {summary}. See Git ▸ Activity.").into(),
+                        deleted
+                            .unwrap_or_else(|| format!("{done}: {summary}. See Git ▸ Activity."))
+                            .into(),
                     )),
                     Err(e) if anveg_core::process::is_cancelled(&e) => {
                         cx.emit(WorkspaceEvent::Toast(format!("{label} cancelled.").into()))
@@ -1500,11 +1537,13 @@ impl GitPanel {
         match self.view {
             View::Changes => {}
             View::Branches => {
-                let task = cx.background_spawn(async move { git.branches(&root) });
+                let task =
+                    cx.background_spawn(async move { (git.branches(&root), git.remotes(&root)) });
                 self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-                    let r = task.await;
+                    let (r, remotes) = task.await;
                     let _ = this.update(cx, |this, cx| {
                         this.branches = r.unwrap_or_default();
+                        this.remotes = remotes.unwrap_or_default();
                         cx.notify();
                     });
                 }));
@@ -1531,11 +1570,6 @@ impl GitPanel {
                 }));
             }
         }
-    }
-
-    fn checkout(&mut self, branch: Branch, window: &mut Window, cx: &mut Context<Self>) {
-        // git's own message explains what blocks a checkout.
-        self.run("Switching…", move |git, root| git.switch(&root, &branch), window, cx);
     }
 
     fn new_branch(&mut self, start: Option<String>, cx: &mut Context<Self>) {
@@ -2716,111 +2750,6 @@ impl GitPanel {
             .child(buttons)
             .on_click(cx.listener(move |this, _, _, cx| this.open_diff(&open, cx)))
             .into_any_element()
-    }
-
-    fn render_branches(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = Colors::of(cx);
-        let mut list = div().flex().flex_col().child(
-            div().flex().px_2().py_1().child(
-                Button::new("new-branch")
-                    .outline()
-                    .size(ButtonSize::Sm)
-                    .label("New Branch…")
-                    .on_click(cx.listener(|this, _, _, cx| this.new_branch(None, cx))),
-            ),
-        );
-        let now = now_millis();
-        for remote in [false, true] {
-            let branches: Vec<Branch> = self
-                .branches
-                .iter()
-                .filter(|b| b.remote == remote)
-                .cloned()
-                .collect();
-            if branches.is_empty() {
-                continue;
-            }
-            list = list.child(
-                div()
-                    .px_2()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(c.muted_foreground)
-                    .child(if remote { "Remote" } else { "Local" }),
-            );
-            for (i, b) in branches.into_iter().enumerate() {
-                let id = SharedString::from(format!("br-{remote}-{i}"));
-                let checkout = b.clone();
-                let from = b.clone();
-                let rename = b.clone();
-                let delete = b.clone();
-                let mut actions = div().flex().gap_0p5().child(
-                    Button::new(SharedString::from(format!("{id}-new")))
-                        .ghost()
-                        .size(ButtonSize::Sm)
-                        .label("Branch from")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.new_branch(Some(from.name.clone()), cx)
-                        })),
-                );
-                if !remote {
-                    actions = actions
-                        .child(
-                            Button::new(SharedString::from(format!("{id}-ren")))
-                                .ghost()
-                                .size(ButtonSize::Sm)
-                                .label("Rename")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.rename_branch(rename.clone(), cx)
-                                })),
-                        )
-                        .when(!b.current, |el| {
-                            el.child(
-                                Button::new(SharedString::from(format!("{id}-del")))
-                                    .ghost()
-                                    .size(ButtonSize::Sm)
-                                    .label("Delete")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_branch(delete.clone(), false, cx)
-                                    })),
-                            )
-                        });
-                }
-                list = list.child(
-                    div()
-                        .id(id)
-                        .px_2()
-                        .py_0p5()
-                        .flex()
-                        .flex_col()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(c.accent.opacity(0.5)))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_sm()
-                                .child(if b.current { "● " } else { "" })
-                                .child(div().flex_1().min_w_0().truncate().child(b.name.clone()))
-                                .child(actions),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_foreground)
-                                .truncate()
-                                .child(format!("{} · {}", relative(b.time * 1000, now), b.subject)),
-                        )
-                        .when(!b.current, |el| {
-                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                this.checkout(checkout.clone(), window, cx)
-                            }))
-                        }),
-                );
-            }
-        }
-        list.into_any_element()
     }
 
     fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {

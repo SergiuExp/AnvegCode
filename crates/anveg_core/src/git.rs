@@ -715,7 +715,7 @@ impl Git {
             repo,
             &[
                 "for-each-ref",
-                "--format=%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(objectname:short)%00%(committerdate:unix)%00%(subject)",
+                "--format=%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(objectname:short)%00%(committerdate:unix)%00%(subject)%00%(upstream:track)",
                 "refs/heads",
                 "refs/remotes",
             ],
@@ -849,6 +849,92 @@ impl Git {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Merge `branch` into the current one. Uncommitted changes are saved
+    /// first and put back after (`--autostash`), as Update Project does.
+    pub fn merge_branch(&self, repo: &Path, branch: &str) -> Result<Integrated> {
+        self.integrate(repo, &["merge", "--no-edit", "--autostash", branch])
+    }
+
+    /// Rebase the current branch onto `branch`, keeping uncommitted
+    /// changes the same way.
+    pub fn rebase_onto(&self, repo: &Path, branch: &str) -> Result<Integrated> {
+        self.integrate(repo, &["rebase", "--autostash", branch])
+    }
+
+    fn integrate(&self, repo: &Path, args: &[&str]) -> Result<Integrated> {
+        let head = || self.read_ok(repo, &["rev-parse", "HEAD"]).ok();
+        let before = head();
+        Ok(match self.step(repo, args)? {
+            Step::Stopped => Integrated::Stopped,
+            Step::Done => match self.unmerged_paths(repo)? {
+                clash if !clash.is_empty() => Integrated::ChangesClash(clash),
+                _ if head() == before => Integrated::UpToDate,
+                _ => Integrated::Done,
+            },
+        })
+    }
+
+    /// Files with conflicts (each listed once).
+    pub fn unmerged_paths(&self, repo: &Path) -> Result<Vec<String>> {
+        let listed = self.read_ok(repo, &["ls-files", "-u", "-z"])?;
+        let mut paths: Vec<String> = listed
+            .split('\0')
+            .filter_map(|l| l.split_once('\t').map(|(_, p)| p.to_owned()))
+            .collect();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    /// Switch to `branch`, taking uncommitted changes along. Git carries
+    /// them itself unless the other branch changed the same files; then
+    /// they are saved in the stash, the switch is made, and they are put
+    /// back. Where they clash with the other branch the files are left
+    /// conflicted (and the stash kept).
+    ///
+    /// For a remote branch pass its name on the remote ("feature" for
+    /// "origin/feature"): git switches to a local branch tracking it.
+    pub fn switch_keeping(&self, repo: &Path, target: &str) -> Result<Switched> {
+        match self.write(repo, &["switch", target]) {
+            Ok(_) => return Ok(Switched::Done),
+            Err(e) if !switch_blocked_by_changes(&e.to_string()) => return Err(e),
+            Err(_) => {}
+        }
+        let note = format!("Anveg: your changes while switching to {target}");
+        self.write(repo, &["stash", "push", "--include-untracked", "-m", &note])?;
+        if let Err(e) = self.write(repo, &["switch", target]) {
+            // Put things back as they were.
+            let _ = self.write(repo, &["stash", "pop"]);
+            return Err(e);
+        }
+        match self.write(repo, &["stash", "pop"]) {
+            Ok(_) => Ok(Switched::Carried),
+            Err(e) => {
+                let clash = self.unmerged_paths(repo)?;
+                if clash.is_empty() {
+                    bail!(
+                        "Switched to {target}, but your changes could not be put back:\n{e:#}\n\n\
+                         They are kept in Git ▸ Stash (“{note}”)."
+                    );
+                }
+                Ok(Switched::Clashed(clash))
+            }
+        }
+    }
+
+    /// The remote a local branch pushes to: its upstream's remote, else
+    /// `origin`, else the first remote.
+    pub fn push_remote(&self, repo: &Path, branch: &str) -> Option<String> {
+        let key = format!("branch.{branch}.remote");
+        if let Ok(r) = self.read_ok(repo, &["config", "--get", &key]) {
+            let r = r.trim();
+            if !r.is_empty() && r != "." {
+                return Some(r.to_owned());
+            }
+        }
+        let remotes = self.remotes(repo).ok()?;
+        remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned()
     }
 
     pub fn check_branch_name(&self, repo: &Path, name: &str) -> bool {
@@ -1004,6 +1090,11 @@ pub enum NetworkOp {
     Pull { mode: PullMode, autostash: bool },
     /// `set_upstream`: the remote to publish the branch to.
     Push { set_upstream: Option<String> },
+    /// Push one local branch (not necessarily the current one) to `remote`;
+    /// `set_upstream` makes the remote branch its upstream (publishing it).
+    PushBranch { remote: String, branch: String, set_upstream: bool },
+    /// Delete `branch` on `remote` (`git push <remote> --delete <branch>`).
+    DeleteRemoteBranch { remote: String, branch: String },
 }
 
 /// What left files conflicted, and so which index stage is yours: git
@@ -1118,6 +1209,46 @@ pub enum Step {
     Done,
     /// It stopped again (the next commit of a rebase has conflicts too).
     Stopped,
+}
+
+/// How merging a branch in, or rebasing onto one, ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Integrated {
+    Done,
+    /// Nothing to do: the current branch already had everything.
+    UpToDate,
+    /// Stopped on conflicts: the merge or rebase is in progress.
+    Stopped,
+    /// Done, but putting the uncommitted changes back clashed with it in
+    /// these files (left conflicted; the changes are also in the stash).
+    ChangesClash(Vec<String>),
+}
+
+/// How a switch that keeps uncommitted changes ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Switched {
+    /// Switched; any changes came along as they were.
+    Done,
+    /// The changes had to be saved and put back, and they were.
+    Carried,
+    /// Switched, but these files clash with the changes put back.
+    Clashed(Vec<String>),
+}
+
+/// Git refused to switch because uncommitted changes would be lost.
+pub fn switch_blocked_by_changes(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("would be overwritten by checkout") || m.contains("please commit your changes or stash them")
+}
+
+/// "origin/feature" → ("origin", "feature"), with the longest matching
+/// remote name (remote names may contain "/").
+pub fn split_remote_branch(name: &str, remotes: &[String]) -> Option<(String, String)> {
+    remotes
+        .iter()
+        .filter(|r| name.len() > r.len() + 1 && name.starts_with(r.as_str()) && name.as_bytes()[r.len()] == b'/')
+        .max_by_key(|r| r.len())
+        .map(|r| (r.clone(), name[r.len() + 1..].to_owned()))
 }
 
 /// "Merge branch 'feature' into main" → "feature"; anything else as is.
@@ -1507,6 +1638,26 @@ pub struct Branch {
     pub sha: String,
     pub time: i64,
     pub subject: String,
+    /// Commits not on the upstream yet (to push), and commits on the
+    /// upstream not here yet (to pull). Both 0 without an upstream.
+    pub ahead: u32,
+    pub behind: u32,
+    /// The upstream was deleted on the remote (`[gone]`).
+    pub upstream_gone: bool,
+}
+
+/// `%(upstream:track)`: "[ahead 2, behind 1]", "[gone]" or "".
+fn parse_track(track: &str) -> (u32, u32, bool) {
+    let inner = track.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut ahead_behind = (0, 0);
+    for part in inner.split(',').map(str::trim) {
+        if let Some(n) = part.strip_prefix("ahead ") {
+            ahead_behind.0 = n.parse().unwrap_or(0);
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            ahead_behind.1 = n.parse().unwrap_or(0);
+        }
+    }
+    (ahead_behind.0, ahead_behind.1, inner == "gone")
 }
 
 pub fn parse_branches(text: &str) -> Vec<Branch> {
@@ -1521,6 +1672,7 @@ pub fn parse_branches(text: &str) -> Vec<Branch> {
             if remote && f[0].ends_with("/HEAD") {
                 return None;
             }
+            let (ahead, behind, upstream_gone) = parse_track(f.get(7).copied().unwrap_or(""));
             Some(Branch {
                 name: f[1].to_owned(),
                 remote,
@@ -1529,6 +1681,9 @@ pub fn parse_branches(text: &str) -> Vec<Branch> {
                 sha: f[4].to_owned(),
                 time: f[5].parse().unwrap_or(0),
                 subject: f[6].to_owned(),
+                ahead,
+                behind,
+                upstream_gone,
             })
         })
         .collect()
@@ -1852,6 +2007,17 @@ pub fn network_args(op: &NetworkOp) -> Vec<String> {
             ],
             None => vec!["push".into()],
         },
+        NetworkOp::PushBranch { remote, branch, set_upstream } => {
+            let mut a = vec!["push".to_owned()];
+            if *set_upstream {
+                a.push("--set-upstream".into());
+            }
+            a.extend([remote.clone(), branch.clone()]);
+            a
+        }
+        NetworkOp::DeleteRemoteBranch { remote, branch } => {
+            vec!["push".into(), remote.clone(), "--delete".into(), branch.clone()]
+        }
     }
 }
 
@@ -1892,6 +2058,97 @@ mod tests {
              && git config commit.gpgsign false",
         )?;
         Ok((tmp, dir))
+    }
+
+    #[test]
+    fn branch_tracking_and_remote_names() -> Result<()> {
+        assert_eq!(parse_track("[ahead 2, behind 1]"), (2, 1, false));
+        assert_eq!(parse_track("[behind 3]"), (0, 3, false));
+        assert_eq!(parse_track("[gone]"), (0, 0, true));
+        assert_eq!(parse_track(""), (0, 0, false));
+        let listed = "refs/heads/main\0main\0*\0origin/main\0abc\x00100\0init\0[ahead 1]\n\
+                      refs/remotes/origin/HEAD\0origin\0 \0\0abc\x00100\0init\0\n\
+                      refs/remotes/origin/main\0origin/main\0 \0\0abc\x00100\0init\0\n";
+        let b = parse_branches(listed);
+        assert_eq!(b.len(), 2);
+        assert!(b[0].current && b[0].ahead == 1 && b[0].behind == 0);
+        assert!(b[1].remote && b[1].name == "origin/main");
+        let remotes = vec!["origin".to_owned(), "origin/mirror".to_owned()];
+        assert_eq!(
+            split_remote_branch("origin/mirror/fix/a", &remotes),
+            Some(("origin/mirror".into(), "fix/a".into()))
+        );
+        assert_eq!(split_remote_branch("origin/fix", &remotes), Some(("origin".into(), "fix".into())));
+        assert_eq!(split_remote_branch("upstream/fix", &remotes), None);
+        assert_eq!(
+            network_args(&NetworkOp::PushBranch { remote: "origin".into(), branch: "b".into(), set_upstream: true }),
+            ["push", "--set-upstream", "origin", "b"]
+        );
+        assert_eq!(
+            network_args(&NetworkOp::DeleteRemoteBranch { remote: "origin".into(), branch: "b".into() }),
+            ["push", "origin", "--delete", "b"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merging_and_rebasing_branches() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "printf 'a\\n' > f.txt && git add f.txt && git commit -qm init \
+             && git branch side && git switch -q side && printf 'b\\n' > g.txt && git add g.txt \
+             && git commit -qm side && git switch -q main && printf 'x\\n' > h.txt && git add h.txt \
+             && git commit -qm main-work && printf 'dirty\\n' >> f.txt",
+        )?;
+        // Uncommitted changes survive a merge.
+        assert_eq!(git.merge_branch(&dir, "side")?, Integrated::Done);
+        assert_eq!(git.merge_branch(&dir, "side")?, Integrated::UpToDate);
+        assert!(dir.join("g.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt"))?, "a\ndirty\n");
+        // A conflicting merge stops with the files conflicted.
+        sh(
+            &dir,
+            "git checkout -q -- f.txt && git switch -q -c other HEAD~1 && printf 'theirs\\n' > f.txt \
+             && git commit -qam theirs && git switch -q main && printf 'ours\\n' > f.txt && git commit -qam ours",
+        )?;
+        assert_eq!(git.merge_branch(&dir, "other")?, Integrated::Stopped);
+        assert_eq!(git.unmerged_paths(&dir)?, ["f.txt"]);
+        sh(&dir, "git merge --abort")?;
+        // Rebasing onto a branch without conflicts.
+        sh(&dir, "git switch -q -c topic HEAD~1 && printf 't\\n' > t.txt && git add t.txt && git commit -qm topic")?;
+        assert_eq!(git.rebase_onto(&dir, "main")?, Integrated::Done);
+        let log = git.read_ok(&dir, &["log", "--format=%s", "-2"])?;
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["topic", "ours"]);
+        Ok(())
+    }
+
+    #[test]
+    fn switching_takes_changes_along() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "printf 'a\\nb\\nc\\n' > f.txt && printf 'k\\n' > k.txt && git add . && git commit -qm init \
+             && git branch other && git switch -q other \
+             && printf 'a\\nb\\nC\\n' > f.txt && printf 'K\\n' > k.txt && git commit -qam other && git switch -q main",
+        )?;
+        // Git carries changes to files the other branch didn't touch.
+        sh(&dir, "printf 'new\\n' > n.txt")?;
+        assert_eq!(git.switch_keeping(&dir, "other")?, Switched::Done);
+        sh(&dir, "git switch -q main")?;
+        // A change to a file the other branch changed elsewhere: stashed,
+        // switched and put back.
+        sh(&dir, "printf 'A\\nb\\nc\\n' > f.txt")?;
+        assert_eq!(git.switch_keeping(&dir, "other")?, Switched::Carried);
+        assert_eq!(git.current_branch(&dir).as_deref(), Some("other"));
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt"))?, "A\nb\nC\n");
+        assert!(git.read_ok(&dir, &["stash", "list"])?.is_empty());
+        // A change to the same line: the file is left conflicted.
+        sh(&dir, "git checkout -q -- f.txt && git switch -q main && printf 'mine\\n' > k.txt")?;
+        assert_eq!(git.switch_keeping(&dir, "other")?, Switched::Clashed(vec!["k.txt".into()]));
+        Ok(())
     }
 
     #[test]

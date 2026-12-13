@@ -96,6 +96,11 @@ gpui_kit::assets::icon_assets!(
         ArrowLeftToLine,
         ArrowRightToLine,
         CopyX,
+        // A branch's menu (Git ▸ Branches).
+        ArrowRightLeft,
+        GitMerge,
+        GitPullRequestArrow,
+        CloudUpload,
     ]
 );
 
@@ -129,8 +134,20 @@ mod tests {
     fn every_icon_the_app_uses_is_bundled() -> anyhow::Result<()> {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut used = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&src)? {
-            let path = entry?.path();
+        // Every .rs file, in sub-folders (`git_panel/…`) too.
+        let mut dirs = vec![src];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        for path in files {
             if path.extension().is_some_and(|e| e == "rs") {
                 let text = std::fs::read_to_string(&path)?;
                 for (i, _) in text.match_indices("IconName::") {
