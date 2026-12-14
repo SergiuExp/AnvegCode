@@ -664,16 +664,11 @@ impl CommandsView {
         self.update(cx, |commands| commands.push(command));
     }
 
-    fn set_flag(&mut self, id: &str, toolbar: Option<bool>, new_terminal: Option<bool>, cx: &mut Context<Self>) {
+    fn set_flag(&mut self, id: &str, cx: &mut Context<Self>, set: impl FnOnce(&mut ProjectCommand)) {
         let id = id.to_owned();
         self.update(cx, |commands| {
             if let Some(c) = commands.iter_mut().find(|c| c.id == id) {
-                if let Some(v) = toolbar {
-                    c.show_in_toolbar = v;
-                }
-                if let Some(v) = new_terminal {
-                    c.new_terminal = v;
-                }
+                set(c);
             }
         });
     }
@@ -818,7 +813,8 @@ impl CommandsView {
     fn render_row(&self, i: usize, row: &Row, command: &ProjectCommand, count: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::of(cx);
         let id = row.id.clone();
-        let (run, up, down, del, tb, nt) = (
+        let (run, up, down, del, tb, nt, bg) = (
+            id.clone(),
             id.clone(),
             id.clone(),
             id.clone(),
@@ -833,6 +829,9 @@ impl CommandsView {
                 .text_xs()
                 .text_color(c.muted_foreground)
                 .child(text)
+        };
+        let option = |switch: Switch, text: &'static str| {
+            div().flex().flex_none().items_center().gap_2().child(switch).child(div().text_sm().child(text))
         };
         div()
             .id(SharedString::from(format!("cmd-{id}")))
@@ -883,27 +882,61 @@ impl CommandsView {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .gap_2()
+                    .child(label("Options").pt(px(2.)))
                     .child(
-                        Switch::new(SharedString::from(format!("tb-{id}")))
-                            .checked(command.show_in_toolbar)
-                            .on_change(cx.listener(move |this, v: &bool, _, cx| {
-                                this.set_flag(&tb, Some(*v), None, cx)
-                            })),
-                    )
-                    .child(div().text_sm().child("Show in toolbar"))
-                    .child(div().w(px(12.)))
-                    .child(
-                        Switch::new(SharedString::from(format!("nt-{id}")))
-                            .checked(command.new_terminal)
-                            .on_change(cx.listener(move |this, v: &bool, _, cx| {
-                                this.set_flag(&nt, None, Some(*v), cx)
-                            })),
-                    )
-                    .child(div().text_sm().child("New terminal each time"))
-                    .child(div().flex_1())
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x_4()
+                            .gap_y_1p5()
+                            .child(option(
+                                Switch::new(SharedString::from(format!("tb-{id}")))
+                                    .checked(command.show_in_toolbar)
+                                    .on_change(cx.listener(move |this, v: &bool, _, cx| {
+                                        this.set_flag(&tb, cx, |c| c.show_in_toolbar = *v)
+                                    })),
+                                "Show in toolbar",
+                            ))
+                            .child(option(
+                                Switch::new(SharedString::from(format!("nt-{id}")))
+                                    .checked(command.new_terminal)
+                                    .on_change(cx.listener(move |this, v: &bool, _, cx| {
+                                        this.set_flag(&nt, cx, |c| c.new_terminal = *v)
+                                    })),
+                                "New terminal each time",
+                            ))
+                            .child(
+                                option(
+                                    Switch::new(SharedString::from(format!("bg-{id}")))
+                                        .checked(command.background)
+                                        .on_change(cx.listener(move |this, v: &bool, _, cx| {
+                                            this.set_flag(&bg, cx, |c| c.background = *v)
+                                        })),
+                                    "Run in the background",
+                                )
+                                .id(SharedString::from(format!("bg-opt-{id}")))
+                                .tooltip(|_, cx| {
+                                    crate::ui::LinesTooltip::build(
+                                        vec![
+                                            "Don't bring its terminal tab to the front: the button shows it is running,".to_owned(),
+                                            "and you're told when it has finished.".to_owned(),
+                                        ],
+                                        cx,
+                                    )
+                                }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
                     .child(
                         Button::new(SharedString::from(format!("run-{id}")))
                             .outline()
@@ -984,8 +1017,8 @@ impl Render for CommandsView {
                         "Each command gets a button in the top bar (unless hidden) and can have a ⌘ shortcut. \
                          It runs in the project's main folder, in a terminal tab of its own: running it again \
                          reuses that tab, stopping a run that is still going (Ctrl-C) first. Turn on \
-                         “New terminal each time” to get a fresh tab instead. Saved with the project in the \
-                         app's data folder.",
+                         “New terminal each time” to get a fresh tab instead, and “Run in the background” to \
+                         stay where you are while it runs. Saved with the project in the app's data folder.",
                     ),
             )
             .children(rows)

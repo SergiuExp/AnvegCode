@@ -273,6 +273,9 @@ pub struct ProjectWindow {
     pub dialog: Option<DialogKind>,
     pub toast: Option<SharedString>,
     toast_task: Option<Task<()>>,
+    /// Toolbar commands running in the background, by command id: each
+    /// watches its terminal until the command has finished.
+    pub background_runs: std::collections::HashMap<String, Task<()>>,
     pub context_menu: Entity<MenuState>,
     /// The editor and diff tabs' right-click menu (`tab_menu`).
     pub doc_tab_menu: Entity<MenuState>,
@@ -512,6 +515,7 @@ impl ProjectWindow {
             dialog: None,
             toast: None,
             toast_task: None,
+            background_runs: std::collections::HashMap::new(),
             context_menu,
             doc_tab_menu,
             session_menus,
@@ -1452,7 +1456,7 @@ impl ProjectWindow {
                     }))
     }
 
-    fn is_terminal_visible(&self, index: usize) -> bool {
+    pub fn is_terminal_visible(&self, index: usize) -> bool {
         self.shown
             && (self.tab == Tab::Terminal(index)
                 || self.split == Some(PaneContent::Terminal { index }))

@@ -2355,3 +2355,31 @@ Every program of the line is checked: those after `&&`, `||`, `;`, `|` and `&`, 
 - [ ] `npm run ` lists the package.json scripts, and `make ` the Makefile targets.
 - [ ] `./` lists the project's files; choosing a folder lists its contents next.
 - [ ] The list draws over the next command's row, not under it.
+
+## Toolbar commands: run in the background
+
+Each command in Toolbar Commands has a new switch, **Run in the background**. When it is on, running the command (by its button, its shortcut or Run) doesn't bring its terminal tab to the front: you stay on Claude, a file or whatever else is showing. The command still runs in its own terminal tab, so its output is there whenever you want it.
+- The toolbar button shows a spinner while it runs (hover: "Build is running in the background: its terminal tab has the output.").
+- A notice says "Build is running in the background…" when it starts, or "Restarting Build in the background." if it was still running, and "Build has finished. Its terminal tab has the output." when the shell is back at its prompt.
+- It is off by default and saved with each command (`background` in projects.json; older files load as off).
+
+The command's switches now sit together on an **Options** line (Show in toolbar, New terminal each time, Run in the background), with Run, ↑, ↓ and Delete on a line of their own below, so the row no longer wraps awkwardly.
+
+**Code**
+- `ProjectCommand.background` (`#[serde(default)]`).
+- `run_project_command`: for a background command, the tab isn't switched, and the terminal view is only made visible if it is the one already showing.
+- `watch_background_run` polls the terminal's `is_busy` every 0.5 s. A run counts as finished once the terminal has been seen busy and is idle again, or is idle after 2 s (for very quick commands). The watch is kept in `ProjectWindow::background_runs`, which drives the spinner.
+
+**Tests**: `project_commands_round_trip_with_defaults` checks that an older entry loads with `background` off.
+
+**Verified (sandbox, Xvfb)**, with Build = `echo building; sleep 5; echo done`:
+- The switch saved `"background": true` to projects.json.
+- On the Claude tab, clicking Build left the Claude tab showing, showed the spinner on the Build button and the "running in the background" notice. About 5 s later the notice read "Build has finished…" and the spinner was gone.
+- The Build tab held "building / done".
+- Hello (switch off) still brought its terminal tab to the front.
+
+**Manual checks (Mac)**
+- [ ] Turn on Run in the background for a command; run it from its button and from its ⌘ shortcut while on the Claude tab: the Claude tab stays, the button spins, and the finished notice appears.
+- [ ] Run it again while it's still running: "Restarting … in the background", and only one finished notice at the end.
+- [ ] Its terminal tab has the output; a command with the switch off still comes to the front.
+- [ ] The Options line wraps neatly in a narrow window.

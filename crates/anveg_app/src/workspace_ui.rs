@@ -538,7 +538,7 @@ impl ProjectWindow {
                 self.terminals.len() - 1
             }
         };
-        self.terminals[i].label = Some(label);
+        self.terminals[i].label = Some(label.clone());
         let fresh = self.terminals[i].view.is_none() || self.terminals[i].ended.is_some();
         if fresh {
             if let Some(old) = self.terminals[i].view.take() {
@@ -546,13 +546,26 @@ impl ProjectWindow {
             }
             self.start_shell(i, window, cx);
         }
-        self.tab = Tab::Terminal(i);
-        self.show_current(window, cx);
+        if command.background {
+            // What is shown stays in front; the tab is drawn only if it is
+            // already showing (in the split pane).
+            let visible = self.is_terminal_visible(i);
+            if let Some(view) = &self.terminals[i].view {
+                view.update(cx, |v, cx| v.set_visible(visible, cx));
+            }
+            cx.notify();
+        } else {
+            self.tab = Tab::Terminal(i);
+            self.show_current(window, cx);
+        }
         let Some(view) = self.terminals[i].view.clone() else {
             return;
         };
         let busy = !fresh && view.read(cx).is_busy(cx);
         let line = format!("{}\r", command.command.trim());
+        if command.background {
+            self.watch_background_run(id, label.clone(), view.clone(), fresh, busy, cx);
+        }
         cx.spawn(async move |_, cx| {
             if fresh {
                 // Let the shell start; what is typed before its prompt
@@ -570,6 +583,54 @@ impl ProjectWindow {
             view.update(cx, |v, cx| v.send_text(line, cx));
         })
         .detach();
+    }
+
+    /// A toolbar command started in the background: say so, show it as
+    /// running on its button, and say when it has finished (its terminal
+    /// is back at the shell prompt).
+    fn watch_background_run(
+        &mut self,
+        id: &str,
+        label: SharedString,
+        view: Entity<anveg_term::TerminalView>,
+        fresh: bool,
+        was_busy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast(
+            if was_busy {
+                format!("Restarting {label} in the background.")
+            } else {
+                format!("{label} is running in the background (its terminal tab has the output).")
+            },
+            cx,
+        );
+        let key = id.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            // The command is typed once the shell is ready (and after the
+            // last run was stopped); give it time to start.
+            let start = if fresh || was_busy { 900 } else { 300 };
+            cx.background_executor().timer(Duration::from_millis(start)).await;
+            let started = std::time::Instant::now();
+            let mut seen_busy = false;
+            loop {
+                let busy = view.read_with(cx, |v, cx| v.is_busy(cx));
+                seen_busy |= busy;
+                // A builtin (`echo`) never shows as busy: done once it has
+                // had time to run.
+                if !busy && (seen_busy || started.elapsed() > Duration::from_secs(2)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.background_runs.remove(&key);
+                this.toast(format!("{label} has finished. Its terminal tab has the output."), cx);
+                cx.notify();
+            });
+        });
+        self.background_runs.insert(id.to_owned(), task);
+        cx.notify();
     }
 
     /// The toolbar commands' buttons, and the button that edits them.
@@ -602,6 +663,13 @@ impl ProjectWindow {
                 }));
             if let Some(icon) = crate::project_commands::command_icon(&command) {
                 button = button.icon(Icon::from(icon));
+            }
+            if self.background_runs.contains_key(&command.id) {
+                // Running in the background: a spinner in the icon's place
+                // until it has finished (its shortcut still restarts it).
+                button = button
+                    .loading(true)
+                    .tooltip(format!("{} is running in the background: its terminal tab has the output.", command.name));
             }
             row = row.child(button);
         }

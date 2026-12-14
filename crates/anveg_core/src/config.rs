@@ -320,6 +320,11 @@ pub struct ProjectCommand {
     /// (stopping a run that is still going). On: a new tab every time.
     #[serde(default)]
     pub new_terminal: bool,
+    /// Run without bringing its terminal tab to the front: what is shown
+    /// stays, the button shows it is running, and a toast says when it
+    /// has finished.
+    #[serde(default)]
+    pub background: bool,
     /// The button's icon: a key from `command_icons::ICONS`, `"none"`, or
     /// `None` to pick one from the name (Automatic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,6 +344,7 @@ impl ProjectCommand {
             shortcut: String::new(),
             show_in_toolbar: true,
             new_terminal: false,
+            background: false,
             icon: None,
         }
     }
@@ -854,6 +860,7 @@ mod tests {
             serde_json::from_str(r#"{"id":"x","name":"Run","command":"cargo run"}"#)?;
         assert!(c.show_in_toolbar);
         assert!(!c.new_terminal);
+        assert!(!c.background);
         assert!(c.shortcut.is_empty());
         assert_eq!(c.icon, None);
         Ok(())
