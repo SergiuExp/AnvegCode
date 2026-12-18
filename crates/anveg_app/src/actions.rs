@@ -45,6 +45,7 @@ actions!(
         OpenSession9,
         // Phase 4
         QuickOpen,
+        Find,
         FindInFiles,
         FindFileName,
         SaveFile,
@@ -128,7 +129,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", ToggleTab, None),
         KeyBinding::new("cmd-shift-]", NextSession, None),
         KeyBinding::new("cmd-shift-[", PreviousSession, None),
-        KeyBinding::new("cmd-f", FocusFilter, None),
+        // Find in what is shown (an editor's own ⌘F takes over when it has
+        // focus); the session list's filter has its own shortcut.
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-alt-f", FocusFilter, None),
         KeyBinding::new("cmd-\\", ToggleSplit, None),
         KeyBinding::new("cmd-1", OpenSession1, None),
         KeyBinding::new("cmd-2", OpenSession2, None),

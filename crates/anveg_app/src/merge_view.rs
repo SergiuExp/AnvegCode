@@ -173,6 +173,14 @@ impl Focusable for MergeView {
 }
 
 impl MergeView {
+    /// Find in the pane that has focus, or else the result in the middle.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(states) = self.states.clone() else {
+            return false;
+        };
+        crate::editor_view::open_find_in(&states, 1, window, cx)
+    }
+
     pub fn new(repo: PathBuf, path: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             repo,

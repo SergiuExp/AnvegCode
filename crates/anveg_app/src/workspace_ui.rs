@@ -320,6 +320,35 @@ impl ProjectWindow {
 
     /// Show the Find popup on a tab (made once, then kept with its query
     /// and results).
+    /// ⌘F and Edit ▸ Find: find in the document that has focus, or else in
+    /// the shown tab. Terminals (and so Claude sessions) have no Find: the
+    /// terminal component doesn't expose its scrollback, so say so rather
+    /// than do nothing.
+    pub fn find_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.docs.iter().position(|d| {
+            d.view
+                .as_ref()
+                .is_some_and(|v| v.focus_handle(cx).contains_focused(window, cx))
+        });
+        let shown = match self.tab {
+            Tab::Doc(i) => Some(i),
+            _ => None,
+        };
+        let view = focused
+            .or(shown)
+            .and_then(|i| self.docs.get(i))
+            .and_then(|d| d.view.clone());
+        if view.is_some_and(|v| v.open_find(window, cx)) {
+            return;
+        }
+        let message = if shown.is_some() {
+            "This tab has no text to find in. ⇧⌘F finds text in the project's files."
+        } else {
+            "Find isn't available in terminals or Claude sessions yet. ⇧⌘F finds text in the project's files."
+        };
+        self.toast(message, cx);
+    }
+
     pub fn show_find(&mut self, mode: anveg_core::search::Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_open.is_some() {
             self.close_quick_open(window, cx);

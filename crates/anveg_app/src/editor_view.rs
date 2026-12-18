@@ -101,7 +101,44 @@ impl Focusable for EditorView {
     }
 }
 
+/// Open the Find bar in one of `editors`: the one that has focus, or else
+/// the one at `preferred`. False when there is none.
+pub fn open_find_in(
+    editors: &[Entity<EditorState>],
+    preferred: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let state = editors
+        .iter()
+        .find(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
+        .or_else(|| editors.get(preferred))
+        .cloned();
+    let Some(state) = state else {
+        return false;
+    };
+    state.update(cx, |s, cx| {
+        s.focus(window, cx);
+        // Takes the selection as the query, like the editor's own ⌘F.
+        s.open_search(false, cx);
+    });
+    true
+}
+
 impl EditorView {
+    /// Find in this file. The Markdown preview has no Find, so it goes back
+    /// to the text first.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.state.clone() else {
+            return false;
+        };
+        if self.preview {
+            self.preview = false;
+            cx.notify();
+        }
+        open_find_in(&[state], 0, window, cx)
+    }
+
     pub fn new(
         path: PathBuf,
         project: Uuid,
@@ -255,6 +292,13 @@ impl EditorView {
             read_only,
         });
         self.state = Some(state.clone());
+        // Opened from the file tree, Quick Open…: the window focused this
+        // view while it was loading. Hand that focus to the editor, or it is
+        // left on a handle that is no longer drawn, and typing and every
+        // shortcut (⌘F, ⌘S…) do nothing until the editor is clicked.
+        if self.focus.is_focused(window) && !self.preview {
+            state.update(cx, |s, cx| s.focus(window, cx));
+        }
         if let Some((line, col)) = self.pending_jump.take() {
             self.jump_to(line, col, window, cx);
         }
@@ -988,6 +1032,7 @@ impl Render for EditorView {
                 .items_center()
                 .justify_center()
                 .text_color(c.muted_foreground)
+                .track_focus(&self.focus)
                 .child(format!("Could not open {}: {error}", self.title()))
                 .into_any_element()
         } else if let Some(state) = &self.state {
@@ -1018,6 +1063,8 @@ impl Render for EditorView {
                 .items_center()
                 .justify_center()
                 .text_color(c.muted_foreground)
+                // Holds focus while the file loads (see `loaded`).
+                .track_focus(&self.focus)
                 .child("Opening…")
                 .into_any_element()
         };

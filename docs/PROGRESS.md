@@ -2439,3 +2439,41 @@ Without the patch, the drag test fails with 6..7 for 5..7, which is the reported
 - [ ] In a Markdown preview, drag over the first word of a wrapped row starting just left of it: the first letter is selected (and copied with ⌘C).
 - [ ] Dragging from the end of one row into the next still selects across rows as before.
 - [ ] Selection in Claude's chat text (other rich text) still behaves.
+
+## Find (⌘F and Edit ▸ Find)
+
+⌘F and Edit ▸ Find did nothing. There were four separate causes.
+
+1. **Wired to the session filter.** ⌘F and the menu item ran Filter Sessions, which focuses the filter field on the Sessions sidebar tab. With the Files or Git tab shown, that field isn't drawn, so nothing happened. A file's own Find bar only opened from the editor's ⌘F binding, and only while the editor had focus.
+2. **Focus fell out of the window.** After some clicks no shortcut or menu item worked at all, not only Find:
+   - gpui-cn's `Root` tracks a focus handle on the window surface. A click that nothing inside claimed (blank space, a label) moved focus there, outside the project window's action handlers.
+   - When a file finished loading, focus stayed on the "Opening…" placeholder's handle, which was no longer drawn.
+   - With the Files or Git tab shown, `focus_main` focused the session list, which isn't drawn then.
+3. **The Find bar dropped letters.** Typing "beta" slowly left only "t" or "ta". This was a gpui-base bug (see below).
+4. **Terminals and Claude sessions have no Find.** gpui-cn's terminal exposes only the visible screen: no scrollback, range selection or scroll to a row. Find there needs gpui-cn to add that.
+
+**Changes**
+- New `Find` action on ⌘F and Edit ▸ Find. `find_here` opens the Find bar in the focused file, diff or merge tab, or else in the shown one:
+  - a side-by-side diff searches the working (right) side; a merge searches the result;
+  - a Markdown preview switches to the source first;
+  - elsewhere a notice says Find isn't available there and points to ⇧⌘F.
+- Filter Sessions moved to ⌥⌘F (Edit menu too). It now shows the Sessions tab before focusing the filter.
+- The project window's root tracks a fallback focus handle, so clicks on blank space keep focus inside it. `focus_main` uses that handle when the session list isn't shown.
+- The editor focuses its text once loaded if its placeholder had focus. `focus_main` re-asks the view for its handle on the next frame instead of keeping the placeholder's.
+- **gpui-base patch 2** (`vendor/gpui-base`, `set_search_query`): changing the query no longer moves the search session's `anchor_offset`. gpui-component's Find panel took the moved anchor as search being opened again and selected the whole query, so the next key replaced it. Test `test_typing_a_query_keeps_the_sessions_anchor` fails without the patch. Details in `vendor/gpui-base/PATCHED.md`.
+
+**Not changed.** Inside a focused editor, ⇧⌘F still opens the editor's Replace (gpui-base binds it in the editor's context, which wins over Find in Files). Find in Files works from anywhere else, from the Edit menu, or from the Files toolbar.
+
+**Verified (sandbox, Xvfb)**, with Find temporarily also on ⌥F, since Super shortcuts don't reach the app under Xvfb:
+- clicking blank space on the session start screen, then Find: the terminal notice appeared (shortcuts still worked);
+- opening a file from the Files tree, then Find, then typing b, e, t slowly: the Find bar read "bet", 1/1 match;
+- a Markdown file in preview, then Find: it switched to the source with the Find bar open; "more" typed slowly found 1/1;
+- Filter Sessions from the Files tab: the Sessions tab showed with the filter focused, and "hel" filtered the list.
+
+**Manual checks (Mac)**
+- [ ] ⌘F in a file opens its Find bar with the selection as the query; typing a word slowly keeps every letter; Enter and the arrows move between matches.
+- [ ] Edit ▸ Find does the same, also right after clicking blank space in the window or a sidebar label.
+- [ ] ⌘F in a side-by-side diff searches the right side; in a merge, the middle; in a Markdown preview, it switches to the source.
+- [ ] ⌘F in a terminal or Claude tab shows the "isn't available" notice.
+- [ ] ⌥⌘F (and Edit ▸ Filter Sessions) shows the Sessions tab and focuses the filter.
+- [ ] After opening a file from the Files tree, ⌘S, ⌘W and the other shortcuts work without clicking into the file first.

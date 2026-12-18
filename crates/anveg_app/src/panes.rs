@@ -690,6 +690,12 @@ impl Render for ProjectWindow {
             .flex_col()
             .bg(c.background)
             .text_color(c.foreground)
+            // A click that nothing inside claims (blank space, a tab, the
+            // start screen) focuses the nearest tracked handle. Without one
+            // here that was gpui-cn's root surface, outside this view, and
+            // then none of the window's shortcuts or menu items (⌘F, ⌘N…)
+            // reached it until something inside was clicked.
+            .track_focus(&self.fallback_focus)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 this.begin_new_session(false, window, cx)
             }))
@@ -710,9 +716,13 @@ impl Render for ProjectWindow {
                 this.step_session(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                // The filter is on the Sessions tab: show it first, or the
+                // focus goes to a box that isn't there.
+                this.show_sidebar_tab(anveg_core::config::SidebarTab::Sessions, window, cx);
                 let handle = this.filter.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
             }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.find_here(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
                 if let Some(id) = this.selected.clone() {
                     this.begin_rename(&id, window, cx);

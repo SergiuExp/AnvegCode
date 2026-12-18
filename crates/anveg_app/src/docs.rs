@@ -53,6 +53,17 @@ impl DocView {
         }
     }
 
+    /// Open the Find bar of the text this view shows; false when it has
+    /// none (an image, a PR, a settings page…).
+    pub fn open_find(&self, window: &mut Window, cx: &mut App) -> bool {
+        match self {
+            Self::Editor(v) => v.update(cx, |v, cx| v.open_find(window, cx)),
+            Self::SplitDiff(v) => v.update(cx, |v, cx| v.open_find(window, cx)),
+            Self::Merge(v) => v.update(cx, |v, cx| v.open_find(window, cx)),
+            _ => false,
+        }
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Editor(v) => v.read(cx).focus_handle(cx),

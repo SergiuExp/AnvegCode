@@ -181,7 +181,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let query = query.into();
         let query_changed = query != self.search_session.query
             || case_insensitive != self.search_session.case_insensitive;
-        self.search_session.anchor_offset = if query_changed {
+        // Anveg patch: start a changed query at the viewport, but don't
+        // store that start in the session. The search panel calls this on
+        // every keystroke, and gpui-component's overlay tells its own echo
+        // from a new search by comparing the session's `anchor_offset`: a
+        // new value there made it show the panel again and select the whole
+        // query, so the next key typed replaced it (typing "beta" left "a").
+        let anchor = if query_changed {
             self.last_layout
                 .as_ref()
                 .map(|layout| layout.visible_range_offset.start)
@@ -191,7 +197,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.search_session.activate();
         self.search_session.update_query(query, case_insensitive);
         self.search_session.matcher.update(&self.text);
-        if query_changed && let Some(anchor) = self.search_session.anchor_offset {
+        if let Some(anchor) = anchor {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
         cx.notify();

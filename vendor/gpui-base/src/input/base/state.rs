@@ -7337,6 +7337,40 @@ mod tests {
         });
     }
 
+    /// Anveg patch: typing in the search panel (`set_search_query` with a
+    /// new query each keystroke) leaves the session's `anchor_offset` as
+    /// `open_search` set it, so the panel doesn't take its own echo for a
+    /// new search and select the whole query under the user.
+    #[gpui::test]
+    fn test_typing_a_query_keeps_the_sessions_anchor(cx: &mut TestAppContext) {
+        let input_view = InputView::build_editor(cx, |state| state.searchable(true));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("alpha beta\nbeta alpha", window, cx);
+                state.focus(window, cx);
+                state.open_search(false, cx);
+            });
+        });
+        cx.run_until_parked();
+        let opened = input.read_with(&cx, |state, _| state.search_session().anchor_offset);
+        for query in ["b", "be", "bet", "beta"] {
+            cx.update(|_, cx| {
+                input.update(cx, |state, cx| state.set_search_query(query, true, cx));
+            });
+            cx.run_until_parked();
+            input.read_with(&cx, |state, _| {
+                let session = state.search_session();
+                assert_eq!(session.query, query);
+                assert_eq!(session.anchor_offset, opened);
+            });
+        }
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.search_session().matcher.len(), 2);
+        });
+    }
+
     /// A closed search skips rescanning on edits, so every path that reads
     /// the matches again must see the edited text, not the text at close.
     #[gpui::test]

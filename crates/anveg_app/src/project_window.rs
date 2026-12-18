@@ -224,6 +224,11 @@ pub struct ProjectWindow {
     pub collapsed: BTreeSet<String>,
     pub filter: Entity<InputState>,
     pub list_focus: FocusHandle,
+    /// The window's own focus, on its root element: holds focus when
+    /// nothing can be typed into (the start screen with the sidebar on
+    /// Files or Git, a click on blank space), so the window's shortcuts and
+    /// menu items still reach it.
+    pub fallback_focus: FocusHandle,
     pub list_scroll: UniformListScrollHandle,
     pub selected: Option<String>,
     pub multi: BTreeSet<String>,
@@ -477,6 +482,7 @@ impl ProjectWindow {
             collapsed: BTreeSet::new(),
             filter,
             list_focus: cx.focus_handle(),
+            fallback_focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             selected: saved.selected_session.clone(),
             multi: BTreeSet::new(),
@@ -1564,7 +1570,13 @@ impl ProjectWindow {
                 if let Some(view) = self.docs.get(i).and_then(|d| d.view.clone()) {
                     let handle = view.focus_handle(cx);
                     window.focus(&handle, cx);
-                    window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+                    // Ask the view again next frame: a file that was still
+                    // loading has an editor by then, and its loading handle
+                    // is gone (focusing that again lost focus altogether).
+                    window.on_next_frame(move |window, cx| {
+                        let handle = view.focus_handle(cx);
+                        window.focus(&handle, cx);
+                    });
                     return;
                 }
                 None
@@ -1573,8 +1585,13 @@ impl ProjectWindow {
         let handle = match view {
             Some(view) => Some(view.read(cx).focus_handle(cx)),
             // Nothing to type into: keep focus inside this window's view so
-            // its shortcuts (⌘N, ⌘T, …) work.
-            None => Some(self.list_focus.clone()),
+            // its shortcuts (⌘N, ⌘T, ⌘F…) work: on the session list when it
+            // is shown, else on the fallback (a handle that isn't drawn
+            // loses focus, and then no shortcut of the window works).
+            None if self.sidebar_tab == anveg_core::config::SidebarTab::Sessions => {
+                Some(self.list_focus.clone())
+            }
+            None => Some(self.fallback_focus.clone()),
         };
         if let Some(handle) = handle {
             window.focus(&handle, cx);

@@ -1,8 +1,10 @@
 # gpui-base 0.8.1, patched for Anveg Code
 
-This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except as described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
+This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the two fixes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
 
-## The change
+## The changes
+
+### 1. Selecting the first letter of a wrapped row
 
 `src/text/inline.rs`: in rich text (`TextView`, used by the Markdown preview), dragging a selection across the start of a soft-wrapped row never selected that row's first character. Double-clicking the word worked.
 
@@ -16,10 +18,21 @@ Tests: `text::inline::wrapped_row_selection_tests`. The crate's own tests aren't
 
 (all 1495 passed with the patch).
 
+### 2. The editor's Find bar dropping typed letters
+
+`src/input/editor/search.rs`, `set_search_query`: typing a query into the editor's Find bar lost letters. Typing "beta" one key at a time left only the last letter or two.
+
+When the query changes, `set_search_query` stored the viewport start as the session's `anchor_offset`. gpui-component's search panel compares `anchor_offset` to decide whether search was opened again. Seeing a new value, it re-showed the panel and selected the whole query, so the next key replaced it.
+
+The patch works out the anchor locally and uses it only to place the current match, leaving `anchor_offset` as `open_search` set it. The patched code is marked "Anveg patch".
+
+Test: `test_typing_a_query_keeps_the_sessions_anchor` in `src/input/base/state.rs`. It fails without the patch.
+
 ## Removing it
 
-gpui-base 1.0.0 rewrote this code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
+gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
 1. delete `vendor/gpui-base`;
 2. remove the `[patch.crates-io]` entry and the `exclude` line from `Cargo.toml`;
 3. remove the row from `THIRD_PARTY.md`;
-4. check that dragging over the first word of a wrapped row in the Markdown preview still selects its first letter.
+4. check that dragging over the first word of a wrapped row in the Markdown preview still selects its first letter;
+5. check that typing a word slowly into a file's Find bar (⌘F) keeps every letter.
