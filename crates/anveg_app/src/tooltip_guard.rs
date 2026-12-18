@@ -25,6 +25,11 @@ const SLOP: f32 = 6.;
 /// Adds the guard to every window opened from now on. Call once, at start.
 pub fn init(cx: &mut App) {
     Root::register_plugin(cx, TooltipGuard::new);
+    // gpui-component's widgets (the editor's Find bar, ...) send their
+    // tooltips to gpui-component's own window overlay, which this app
+    // doesn't install. Our patched copy sends them to gpui-cn's instead, so
+    // they show, and this guard covers them too.
+    gpui_kit::component::set_tooltip_overlay_fallback(gpui_cn::TooltipHost::overlay, cx);
 }
 
 struct TooltipGuard {

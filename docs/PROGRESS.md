@@ -2502,3 +2502,21 @@ Two requests: ⇧⌘F should open Find in Files even inside an editor, and ⌘F 
 - [ ] In a long, scrolled file, ⌘F doesn't move the text, whether the caret is in view or not. Typing a query, Enter and the arrows still jump to matches, and Esc leaves the text where it was.
 - [ ] In a long side-by-side diff, Find on one side doesn't throw the two sides out of line.
 - [ ] Banners above an editor (file changed on disk) don't move the text either.
+
+## Tooltips in the editor's Find bar
+
+The Find bar's buttons (match case, replace, previous, next, close) had no tooltips, though the Find in Files popup's did.
+
+**Cause.** The Find bar comes from gpui-component. Its buttons had no tooltip text, and that wasn't the only problem: gpui-component shows tooltips only through its own window state, a plugin this app doesn't install, because gpui-cn's plugin draws the window's overlays. So every gpui-component tooltip in the app was dropped silently. The Find in Files popup uses gpui-cn's buttons, whose tooltips go to gpui-cn's overlay.
+
+**Fix.** gpui-component 0.8.1 is now vendored too, in `vendor/gpui-component`, with a small patch (details in its `PATCHED.md`):
+- `set_tooltip_overlay_fallback` lets gpui-component send tooltips to another overlay of the same gpui-base type when its own window state is missing. At start, the app points it at gpui-cn's overlay (`tooltip_guard.rs`). That overlay is the one the app's tooltip guard already watches, so the guard covers these tooltips too.
+- The Find bar's buttons get tooltips: Match case, Replace (⌘R), Previous match (⇧↩), Next match (↩) and Close (Esc).
+- Apache-2.0, like gpui-base; added to THIRD_PARTY.md.
+
+**Verified (sandbox, Xvfb).** In a file's Find bar, hovering showed "Match case", "Replace (⌘R)" and "Close (Esc)" in the app's tooltip style, and clicking the match-case button hid its tooltip.
+
+**Manual checks (Mac)**
+- [ ] Hovering each button in a file's Find bar shows its tooltip, in light and dark.
+- [ ] Clicking a button hides its tooltip until the pointer moves away; closing the bar with × doesn't leave a tooltip behind.
+- [ ] Other tooltips (toolbar, Find in Files, tabs) still behave as before.
