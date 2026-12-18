@@ -2383,3 +2383,29 @@ The command's switches now sit together on an **Options** line (Show in toolbar,
 - [ ] Run it again while it's still running: "Restarting … in the background", and only one finished notice at the end.
 - [ ] Its terminal tab has the output; a command with the switch off still comes to the front.
 - [ ] The Options line wraps neatly in a narrow window.
+
+## Top bar: tabs and toolbar commands kept apart
+
+With many tabs open, the last tab ran straight into the toolbar command buttons. Both were the same plain buttons, so it wasn't clear where the tabs stopped and the commands began. Now:
+- **Commands are a group of their own:** after a thin divider, in an outlined box (Build, Hello… and the ⚙ that opens Toolbar Commands), with Split after it. With no commands in the toolbar, only the ⚙ shows, with no box.
+- **Each tab is one piece:** its name and its × sit together in one chip. The shown tab is filled and in medium weight; the others are dimmer and light up on hover. Tab text is the buttons' size (13 px), so everything lines up.
+- **Cut-off tabs fade out:** when tabs are scrolled out of sight, the strip fades at that edge (left, right or both), so a half-visible tab no longer butts against the divider.
+
+**Code**
+- `panes.rs`:
+  - `tab_chip()` builds a tab (a stateful div that takes the click). The × buttons stop propagation, so closing a tab doesn't first show it.
+  - `render_tab_strip` puts the strip in a relative box with gradient overlays (`linear_gradient` to the window background), shown from `tab_scroll`'s offset and maximum offset.
+  - The order of the strip's children is unchanged, so `show_current` still scrolls the shown tab into view.
+- `workspace_ui.rs`: `render_command_buttons` outlines the group when at least one command is in the toolbar.
+
+**Verified (sandbox, Xvfb)**, in dark and light themes, with four diff tabs and Toolbar Commands open:
+- the strip scrolled to the shown tab with a fade on the left;
+- after scrolling back, the fade was on the right;
+- the divider and the outlined group sat between the tabs and Build;
+- clicking http.rs showed it, and button.rs's × closed that tab without switching to it.
+
+**Manual checks (Mac)**
+- [ ] With many tabs open, the tabs fade before the divider and never touch the command buttons, in both light and dark.
+- [ ] Clicking a tab shows it; its × closes it; right-click still opens the tab menu; dragging a file tab onto a pane still works.
+- [ ] The command buttons still run, show their spinner when running in the background, and the ⚙ opens Toolbar Commands.
+- [ ] Scrolling the strip sideways (trackpad) moves the fades with it.

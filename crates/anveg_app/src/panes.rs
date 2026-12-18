@@ -38,6 +38,39 @@ impl gpui_kit::Render for DraggedDoc {
 }
 use crate::ui::Colors;
 
+/// One tab of the strip: its name and, when it can be closed, its ×, as
+/// one piece that is filled when it is the one shown.
+fn tab_chip(
+    id: SharedString,
+    active: bool,
+    closable: bool,
+    c: &Colors,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let (fg, muted) = (c.foreground, c.muted_foreground);
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_0p5()
+        .h(px(24.))
+        .pl_2()
+        .map(|el| if closable { el.pr_0p5() } else { el.pr_2() })
+        .rounded_md()
+        // The buttons' size, so the tabs and the commands line up.
+        .text_size(px(13.))
+        .cursor_pointer()
+        .when(active, |el| {
+            el.bg(fg.opacity(0.10))
+                .text_color(fg)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+        })
+        .when(!active, |el| {
+            el.text_color(muted)
+                .hover(|s| s.bg(fg.opacity(0.06)).text_color(fg))
+        })
+}
+
 /// What a pane shows.
 enum PaneView {
     Session(String),
@@ -47,23 +80,23 @@ enum PaneView {
 
 impl ProjectWindow {
     fn render_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // The tabs scroll sideways when there are many; Split stays put.
+        let c = Colors::of(cx);
+        // The tabs scroll sideways when there are many; the commands and
+        // Split stay put, after a divider. The children's order (Claude,
+        // the terminals, "+", the docs) is what `show_current` scrolls by.
         let mut strip = div()
             .id("tab-strip")
             .flex()
             .items_center()
             .gap_1()
-            .flex_1()
-            .min_w_0()
+            .size_full()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
+        let claude = self.tab == Tab::Claude;
         strip = strip.child(
-            Button::new("tab-claude")
-                .ghost()
-                .size(ButtonSize::Sm)
-                .label("Claude")
-                .toggled(self.tab == Tab::Claude).selected(self.tab == Tab::Claude)
-                .tooltip("Claude (⌘T)")
+            tab_chip("tab-claude".into(), claude, false, &c)
+                .child("Claude")
+                .tooltip(|_, cx| crate::ui::LinesTooltip::build(vec!["Claude (⌘T)".into()], cx))
                 .on_click(cx.listener(|this, _, window, cx| this.show_claude(window, cx))),
         );
         let many = self.terminals.len() > 1;
@@ -74,28 +107,20 @@ impl ProjectWindow {
                 None => "Terminal".to_owned(),
             };
             let active = self.tab == Tab::Terminal(i);
+            let closable = many || self.terminals[i].view.is_some();
             strip = strip.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        Button::new(SharedString::from(format!("tab-term-{i}")))
-                            .ghost()
-                            .size(ButtonSize::Sm)
-                            .label(label)
-                            .toggled(active).selected(active)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_terminal(i, window, cx)
-                            })),
-                    )
-                    .when(many || self.terminals[i].view.is_some(), |el| {
+                tab_chip(format!("tab-term-{i}").into(), active, closable, &c)
+                    .child(div().whitespace_nowrap().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_terminal(i, window, cx)))
+                    .when(closable, |el| {
                         el.child(
                             Button::new(SharedString::from(format!("tab-term-close-{i}")))
                                 .ghost()
-                                .size(ButtonSize::Sm)
+                                .size(ButtonSize::Xs)
                                 .icon(Icon::from(gpui_kit::assets::IconName::Close))
                                 .tooltip("Close Terminal")
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
                                     this.close_terminal(i, window, cx)
                                 })),
                         )
@@ -105,7 +130,7 @@ impl ProjectWindow {
         strip = strip.child(
             Button::new("tab-new-term")
                 .ghost()
-                .size(ButtonSize::Sm)
+                .size(ButtonSize::Xs)
                 .icon(Icon::from(gpui_kit::assets::IconName::Plus))
                 .tooltip("New Terminal (⌘⇧T)")
                 .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
@@ -119,33 +144,26 @@ impl ProjectWindow {
                 title: title.clone().into(),
             };
             let (menu_this, menu_key) = (cx.entity().downgrade(), self.docs[i].key.clone());
-            let tab = div()
-                    .id(SharedString::from(format!("doc-tab-{i}")))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .max_w(px(220.))
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .child(
-                        Button::new(SharedString::from(format!("tab-doc-{i}")))
-                            .ghost()
-                            .size(ButtonSize::Sm)
-                            .label(if dirty { format!("● {title}") } else { title })
-                            .toggled(active).selected(active)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_doc(i, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("tab-doc-close-{i}")))
-                            .ghost()
-                            .size(ButtonSize::Sm)
-                            .icon(Icon::from(gpui_kit::assets::IconName::Close))
-                            .tooltip("Close Tab (⌘⇧W)")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_doc(i, window, cx)
-                            })),
-                    );
+            let tab = tab_chip(format!("doc-tab-{i}").into(), active, true, &c)
+                .max_w(px(240.))
+                .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_doc(i, window, cx)))
+                .child(div().min_w_0().truncate().child(if dirty {
+                    format!("● {title}")
+                } else {
+                    title
+                }))
+                .child(
+                    Button::new(SharedString::from(format!("tab-doc-close-{i}")))
+                        .ghost()
+                        .size(ButtonSize::Xs)
+                        .icon(Icon::from(gpui_kit::assets::IconName::Close))
+                        .tooltip("Close Tab (⌘⇧W)")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_doc(i, window, cx)
+                        })),
+                );
             strip = strip.child(
                 gpui_cn::ContextMenu::new(SharedString::from(format!("doc-tab-menu-{i}")), &self.doc_tab_menu)
                     .items(move |_, cx| {
@@ -157,20 +175,50 @@ impl ProjectWindow {
                     .child(tab),
             );
         }
+        // A fade at an edge with more tabs beyond it, so a cut-off tab
+        // doesn't run into what is next to the strip. (Scroll offsets
+        // go from 0 down to -max.)
+        let offset = self.tab_scroll.offset().x;
+        let max = self.tab_scroll.max_offset().x;
+        let fade = |left: bool| {
+            let clear = gpui_kit::linear_color_stop(c.background.opacity(0.), 0.);
+            let solid = gpui_kit::linear_color_stop(c.background, 1.);
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(32.))
+                .map(|el| if left { el.left_0() } else { el.right_0() })
+                .bg(gpui_kit::linear_gradient(if left { 270. } else { 90. }, clear, solid))
+        };
+        let strip = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(strip)
+            .when(offset < px(-1.), |el| el.child(fade(true)))
+            .when(offset > -max + px(1.), |el| el.child(fade(false)));
         let commands = self.render_command_buttons(cx);
-        let strip = div().flex().items_center().w_full().min_w_0().child(strip).child(commands).child(
-            Button::new("toggle-split")
-                .ghost()
-                .size(ButtonSize::Sm)
-                .label(if self.split.is_some() {
-                    "Unsplit"
-                } else {
-                    "Split"
-                })
-                .tooltip("Split View (⌘\\)")
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
-        );
-        strip.into_any_element()
+        div()
+            .flex()
+            .items_center()
+            .size_full()
+            .min_w_0()
+            .child(strip)
+            .child(div().flex_shrink_0().w(px(1.)).h(px(18.)).mx_2().bg(c.border))
+            .child(commands)
+            .child(
+                div().flex_shrink_0().ml_1().child(
+                    Button::new("toggle-split")
+                        .ghost()
+                        .size(ButtonSize::Sm)
+                        .label(if self.split.is_some() { "Unsplit" } else { "Split" })
+                        .tooltip("Split View (⌘\\)")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+                ),
+            )
+            .into_any_element()
     }
 
     fn main_pane(&self) -> Option<PaneView> {

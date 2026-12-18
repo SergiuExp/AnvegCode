@@ -636,8 +636,23 @@ impl ProjectWindow {
     /// The toolbar commands' buttons, and the button that edits them.
     pub fn render_command_buttons(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let commands = self.project(cx).map(|p| p.commands).unwrap_or_default();
-        let mut row = div().flex().items_center().gap_0p5().flex_shrink_0();
-        for command in commands.into_iter().filter(|c| c.show_in_toolbar) {
+        let shown: Vec<_> = commands.into_iter().filter(|c| c.show_in_toolbar).collect();
+        // The commands sit in an outlined group of their own, so they read
+        // as buttons and not as more tabs.
+        let c = crate::ui::Colors::of(cx);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .flex_shrink_0()
+            .when(!shown.is_empty(), |el| {
+                el.p(px(2.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(c.border)
+                    .bg(c.foreground.opacity(0.03))
+            });
+        for command in shown {
             let id = command.id.clone();
             let name = if command.name.trim().is_empty() {
                 "Command".to_owned()
