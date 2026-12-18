@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/anveg_core", "crates/anveg_term", "crates/anveg_lsp", "crates/anveg_app", "crates/anveg_hook"]
+# Patched copies of dependencies (see [patch.crates-io] below): not members,
+# so the workspace's lints and tests don't run over them.
+exclude = ["vendor/gpui-base"]
 
 [workspace.package]
 version = "0.1.0"
@@ -90,6 +93,13 @@ unsafe_code = "deny"
 dbg_macro = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
+
+# gpui-base 0.8.1 (Apache-2.0) with one fix: dragging a selection in rich
+# text (the Markdown preview) left out the first character of a wrapped row.
+# See vendor/gpui-base/PATCHED.md. Drop this once gpui-kit is upgraded to a
+# version whose gpui-base has the fix (1.0.0 has rewritten the code).
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-base" }
 
 [profile.dev.package]
 gpui-pre = { opt-level = 3 }

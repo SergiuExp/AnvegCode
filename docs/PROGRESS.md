@@ -2409,3 +2409,33 @@ With many tabs open, the last tab ran straight into the toolbar command buttons.
 - [ ] Clicking a tab shows it; its × closes it; right-click still opens the tab menu; dragging a file tab onto a pane still works.
 - [ ] The command buttons still run, show their spinner when running in the background, and the ⚙ opens Toolbar Commands.
 - [ ] Scrolling the strip sideways (trackpad) moves the fades with it.
+
+## Markdown preview: selecting the first letter of a wrapped row
+
+In the Markdown preview, dragging over a word that starts a wrapped row (e.g. "Monero" at the start of a line) left out its first letter. Double-clicking the word worked.
+
+**Cause.** The bug was in the rich-text component (gpui-base 0.8.1), not the app. GPUI reports the index at a soft wrap as the end of the row before. The selection code took that as where the row's first character is drawn, so a drag on that row never covered it. A selection starting there also painted a sliver at the end of the row above.
+
+**Fix.** gpui-base 0.8.1 is now vendored in `vendor/gpui-base` with a small patch, and used through `[patch.crates-io]`.
+- The patch is `char_start_position`, which places that character at the start of its own row. It is used for selection, Copy and painting.
+- Details and how to remove the patch are in `vendor/gpui-base/PATCHED.md`. gpui-base 1.0.0 has rewritten this code, so the copy can go when gpui-kit is upgraded.
+- The vendored crate is excluded from the workspace, so the five gates don't run over its code.
+- Apache-2.0; added to THIRD_PARTY.md.
+
+**Tests.** `wrapped_row_selection_tests` in the vendored crate uses a stand-in layout that reports wrap indices the way GPUI does:
+- a drag from left of the wrapped row's first letter selects it (in both directions);
+- starting past the middle of that letter leaves it out;
+- the first row is unchanged;
+- a newline stays at the end of its row.
+
+Without the patch, the drag test fails with 6..7 for 5..7, which is the reported bug. All 1495 of the crate's tests pass with the patch.
+
+**Verified (sandbox, Xvfb)**, previewing a long paragraph with the reported text:
+- Before the patch, dragging from left of "anything," (first word of row 2) selected "nything,".
+- After it, the drag selects "anything,".
+- A drag from the start of row 3 into row 4 paints from the row's left edge, with nothing on the row above, and Copy gives "addressable niche. However, …".
+
+**Manual checks (Mac)**
+- [ ] In a Markdown preview, drag over the first word of a wrapped row starting just left of it: the first letter is selected (and copied with ⌘C).
+- [ ] Dragging from the end of one row into the next still selects across rows as before.
+- [ ] Selection in Claude's chat text (other rich text) still behaves.
