@@ -2477,3 +2477,28 @@ Without the patch, the drag test fails with 6..7 for 5..7, which is the reported
 - [ ] ⌘F in a terminal or Claude tab shows the "isn't available" notice.
 - [ ] ⌥⌘F (and Edit ▸ Filter Sessions) shows the Sessions tab and focuses the filter.
 - [ ] After opening a file from the Files tree, ⌘S, ⌘W and the other shortcuts work without clicking into the file first.
+
+## ⇧⌘F inside an editor, and Find not moving the text
+
+Two requests: ⇧⌘F should open Find in Files even inside an editor, and ⌘F shouldn't move the text until you type or search.
+
+**⇧⌘F.** gpui-base binds ⇧⌘F to its Replace in its own "Input" key context. That context is deeper than our window-wide binding, so inside an editor ⇧⌘F opened the editor's Replace.
+- We now also bind ⇧⌘F to Find in Files in the "Input" context. It is bound after gpui-kit's own bindings, and among bindings in the same context the later one wins.
+- Replace moves to ⌘R (as in IntelliJ IDEA) and gets an Edit ▸ Replace menu item. It goes through the same `find_here` as Find, now with a `replace` flag, so it also works when focus isn't in the editor.
+
+**The text moving.** The Find bar sits above the editor and makes it shorter from the top, so every line moved down by the bar's height and back up when it closed. Neither ⌘F nor opening the bar scrolls to the caret: in Xvfb, scrolling away from the caret (with the wheel, after a click, with focus elsewhere, with a saved query or with a selected word) and pressing Find always kept the same line at the top of the view.
+- Fix: **gpui-base patch 3** (`TextElement::prepaint`). When only the viewport's top edge moved, the editor scrolls by the same amount, so the text stays where it was on screen. The top lines go under the bar while it's open, as with a floating find widget.
+- A file shorter than the view can't scroll, so its text still moves down. Nothing is hidden then.
+- Test: `a_bar_above_the_editor_leaves_the_text_in_place`, which fails without the patch. All 1497 tests in the crate pass. Details in `vendor/gpui-base/PATCHED.md`.
+
+**Verified (sandbox, Xvfb)**, with temporary stand-in keys, since ⌘ shortcuts don't reach the app under Xvfb:
+- In a 300-line file scrolled to line 46 with the caret on line 58, Find: line 58 stayed at the same place on screen, and lines 46–47 went under the bar. Closing the bar put them back. Replace (the taller bar) did the same.
+- ⌃H, which gpui-base binds to Replace in an editor on Linux, was bound to Find in Files the same way as ⇧⌘F. With the caret in the editor it opened Find in Files, so our later binding wins in the editor's context.
+- In a short side-by-side diff, Find opened on the working side. The text moved down, since it can't scroll.
+
+**Manual checks (Mac)**
+- [ ] With the caret in a file, ⇧⌘F opens Find in Files (also from the Find bar's field).
+- [ ] ⌘R and Edit ▸ Replace open the Find bar with the replace field, in a file, a diff's working side and a merge result.
+- [ ] In a long, scrolled file, ⌘F doesn't move the text, whether the caret is in view or not. Typing a query, Enter and the arrows still jump to matches, and Esc leaves the text where it was.
+- [ ] In a long side-by-side diff, Find on one side doesn't throw the two sides out of line.
+- [ ] Banners above an editor (file changed on disk) don't move the text either.

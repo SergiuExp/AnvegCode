@@ -1,6 +1,6 @@
 # gpui-base 0.8.1, patched for Anveg Code
 
-This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the two fixes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
+This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the three fixes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
 
 ## The changes
 
@@ -28,6 +28,14 @@ The patch works out the anchor locally and uses it only to place the current mat
 
 Test: `test_typing_a_query_keeps_the_sessions_anchor` in `src/input/base/state.rs`. It fails without the patch.
 
+### 3. The text jumping when the Find bar opens or closes
+
+`src/input/base/element.rs`, `TextElement::prepaint`: opening the editor's Find bar pushed all the text down by the bar's height, and closing it pulled the text back up.
+
+When only the viewport's top edge moved since the last frame (same bottom, left and width), the patch scrolls by the same amount, so every line stays where it was on screen. It does this through `deferred_scroll_offset`, so it doesn't apply when a scroll was already requested for that frame, and the usual clamping still applies. A file shorter than the view can't scroll, so its text still moves down. A scroll set this way also stops the editor scrolling to the caret on that resize. It applies to multi-line inputs that don't grow with their text. The patched code is marked "Anveg patch".
+
+Test: `a_bar_above_the_editor_leaves_the_text_in_place` in `src/input/base/element.rs`, scrolled to the top and part way down. It fails without the patch. All 1497 tests in the crate pass with the three patches.
+
 ## Removing it
 
 gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
@@ -35,4 +43,5 @@ gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats ea
 2. remove the `[patch.crates-io]` entry and the `exclude` line from `Cargo.toml`;
 3. remove the row from `THIRD_PARTY.md`;
 4. check that dragging over the first word of a wrapped row in the Markdown preview still selects its first letter;
-5. check that typing a word slowly into a file's Find bar (⌘F) keeps every letter.
+5. check that typing a word slowly into a file's Find bar (⌘F) keeps every letter;
+6. check that opening and closing the Find bar in a scrolled file leaves the text where it is.

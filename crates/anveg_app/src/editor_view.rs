@@ -101,11 +101,13 @@ impl Focusable for EditorView {
     }
 }
 
-/// Open the Find bar in one of `editors`: the one that has focus, or else
-/// the one at `preferred`. False when there is none.
+/// Open the Find bar (with its replace field when `replace`) in one of
+/// `editors`: the one that has focus, or else the one at `preferred`. False
+/// when there is none.
 pub fn open_find_in(
     editors: &[Entity<EditorState>],
     preferred: usize,
+    replace: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -120,7 +122,7 @@ pub fn open_find_in(
     state.update(cx, |s, cx| {
         s.focus(window, cx);
         // Takes the selection as the query, like the editor's own ⌘F.
-        s.open_search(false, cx);
+        s.open_search(replace, cx);
     });
     true
 }
@@ -128,7 +130,7 @@ pub fn open_find_in(
 impl EditorView {
     /// Find in this file. The Markdown preview has no Find, so it goes back
     /// to the text first.
-    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(state) = self.state.clone() else {
             return false;
         };
@@ -136,7 +138,7 @@ impl EditorView {
             self.preview = false;
             cx.notify();
         }
-        open_find_in(&[state], 0, window, cx)
+        open_find_in(&[state], 0, replace, window, cx)
     }
 
     pub fn new(

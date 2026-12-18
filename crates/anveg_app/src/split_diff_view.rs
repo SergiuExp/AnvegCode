@@ -182,13 +182,13 @@ fn read_disk(path: &std::path::Path) -> Option<Result<(String, bool), LoadError>
 
 impl SplitDiffView {
     /// Find in the side that has focus, or else the working file's side.
-    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let editors: Vec<_> = [&self.right_state, &self.left_state]
             .into_iter()
             .flatten()
             .cloned()
             .collect();
-        crate::editor_view::open_find_in(&editors, 0, window, cx)
+        crate::editor_view::open_find_in(&editors, 0, replace, window, cx)
     }
 
     pub fn new(

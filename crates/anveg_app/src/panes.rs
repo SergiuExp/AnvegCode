@@ -722,7 +722,8 @@ impl Render for ProjectWindow {
                 let handle = this.filter.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
             }))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.find_here(window, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.find_here(false, window, cx)))
+            .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.find_here(true, window, cx)))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
                 if let Some(id) = this.selected.clone() {
                     this.begin_rename(&id, window, cx);

@@ -2693,6 +2693,28 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // to, inside the frame that clips it, and springs back over the next
         // frames. Scrolling and everything measured from it stay exact.
         let mut stretch = self.state.update(cx, |state, cx| {
+            // Anveg patch: when only the viewport's top edge moved (a bar
+            // such as the search panel appeared above the editor, or went
+            // away), scroll by the same amount so the text stays where it
+            // was on screen instead of being pushed down or pulled up. This
+            // also keeps a resize-follow from scrolling to the caret.
+            if state.is_multi_line()
+                && !state.mode.is_auto_grow()
+                && state.deferred_scroll_offset.is_none()
+                && state.last_bounds.is_some()
+            {
+                // `input_bounds` is last frame's viewport; `last_bounds` has
+                // the scroll folded into its origin.
+                let old = state.input_bounds;
+                let moved = bounds.top() - old.top();
+                let same_bottom = (bounds.bottom() - old.bottom()).abs() < px(0.5);
+                let same_columns = (bounds.left() - old.left()).abs() < px(0.5)
+                    && (bounds.size.width - old.size.width).abs() < px(0.5);
+                if moved.abs() >= px(0.5) && same_bottom && same_columns {
+                    let offset = state.scroll_handle.offset();
+                    state.deferred_scroll_offset = Some(point(offset.x, offset.y - moved));
+                }
+            }
             state.display_map.set_font(font, text_size, cx);
             let tab_size = state.mode.tab_size().tab_size;
             state.display_map.set_tab_size(tab_size, cx);
@@ -3831,6 +3853,91 @@ mod tests {
         assert_eq!(displayed_line_number(42), 42);
         assert_eq!(displayed_line_number(9_999_999), 9_999_999);
         assert_eq!(displayed_line_number(10_000_000), 9_999_999);
+    }
+
+    /// An editor below a 40 px bar that can be shown or hidden, the way the
+    /// search panel sits above a code editor.
+    struct TopBarHarness {
+        editor: Entity<EditorState>,
+        bar: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Render for TopBarHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when(self.bar.get(), |el| el.child(div().flex_none().h(px(40.))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(self.editor.clone()),
+                )
+        }
+    }
+
+    /// Anveg patch: a bar appearing above the editor, or going away, leaves
+    /// the text where it was on screen.
+    #[gpui::test]
+    fn a_bar_above_the_editor_leaves_the_text_in_place(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = (1..=200)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut editor = None;
+        let bar = std::rc::Rc::new(std::cell::Cell::new(false));
+        let window = cx.open_window(size(px(240.), px(300.)), |window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value(text));
+            editor = Some(state.clone());
+            TopBarHarness {
+                editor: state,
+                bar: bar.clone(),
+            }
+        });
+        let editor = editor.unwrap();
+        let view = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The viewport's top, and where the text is on screen (the
+        // viewport's top plus the scroll).
+        let text_top = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let state = editor.read(cx);
+                let top = state.input_bounds.top();
+                (top, top + state.scroll_handle.offset().y)
+            })
+        };
+        let set_bar = |cx: &mut VisualTestContext, shown: bool| {
+            bar.set(shown);
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+
+        for start in [px(0.), px(-600.)] {
+            editor.update(&mut cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), start), cx)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (viewport_top, before) = text_top(&mut cx);
+
+            set_bar(&mut cx, true);
+            let (shown_top, shown) = text_top(&mut cx);
+            assert_eq!(shown_top, viewport_top + px(40.), "the bar pushes the viewport down");
+            assert_eq!(shown, before, "the text stays put when the bar appears (from {start:?})");
+
+            set_bar(&mut cx, false);
+            let (_, hidden) = text_top(&mut cx);
+            assert_eq!(hidden, before, "and when it goes away (from {start:?})");
+            let offset = editor.read_with(&cx, |state, _| state.scroll_handle.offset().y);
+            assert_eq!(offset, start, "the scroll is back where it was");
+        }
     }
 
     struct DecorationHarness(Entity<EditorState>);

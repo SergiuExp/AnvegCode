@@ -46,6 +46,7 @@ actions!(
         // Phase 4
         QuickOpen,
         Find,
+        FindReplace,
         FindInFiles,
         FindFileName,
         SaveFile,
@@ -113,6 +114,9 @@ pub const SESSION_LIST_CONTEXT: &str = "SessionList";
 /// The key context of the Git panel, where ⌘↩ commits.
 pub const GIT_PANEL_CONTEXT: &str = "GitPanel";
 
+/// gpui-base's key context for text inputs and editors (not exported by it).
+const INPUT_CONTEXT: &str = "Input";
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -145,6 +149,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-9", OpenSession9, None),
         KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("cmd-shift-f", FindInFiles, None),
+        // gpui-base binds ⇧⌘F to its Replace in its "Input" context, which
+        // would win inside an editor. Bound later in the same context, Find in
+        // Files takes it over. Replace moves to ⌘R (as in IntelliJ IDEA),
+        // bound window-wide so it also works when the editor lacks focus.
+        KeyBinding::new("cmd-shift-f", FindInFiles, Some(INPUT_CONTEXT)),
+        KeyBinding::new("cmd-r", FindReplace, None),
         KeyBinding::new("cmd-shift-o", FindFileName, None),
         KeyBinding::new("cmd-shift-p", SwitchProject, None),
         KeyBinding::new("cmd-alt-n", ToggleNotes, None),
