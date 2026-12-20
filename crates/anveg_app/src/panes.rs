@@ -1,5 +1,6 @@
 //! The right side of a project window and the window's `Render` impl:
-//! the tab strip (Claude | Terminal 1 | Terminal 2 | +), the panes, the
+//! the tab rows (Claude | Terminal 1 | Terminal 2 | + in the title bar,
+//! the open files below), the panes, the
 //! "Session ended" overlay, the split view, and the action handlers.
 
 use anveg_core::config::PaneContent;
@@ -71,6 +72,38 @@ fn tab_chip(
         })
 }
 
+/// A row of tabs that scrolls sideways, with a fade at an edge that has
+/// more tabs beyond it, so a cut-off tab doesn't run into what is next to
+/// the row. (Scroll offsets go from 0 down to -max.)
+fn with_fades(
+    strip: gpui_kit::Stateful<gpui_kit::Div>,
+    scroll: &gpui_kit::ScrollHandle,
+    c: &Colors,
+) -> gpui_kit::Div {
+    let offset = scroll.offset().x;
+    let max = scroll.max_offset().x;
+    let background = c.background;
+    let fade = |left: bool| {
+        let clear = gpui_kit::linear_color_stop(background.opacity(0.), 0.);
+        let solid = gpui_kit::linear_color_stop(background, 1.);
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(32.))
+            .map(|el| if left { el.left_0() } else { el.right_0() })
+            .bg(gpui_kit::linear_gradient(if left { 270. } else { 90. }, clear, solid))
+    };
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(strip)
+        .when(offset < px(-1.), |el| el.child(fade(true)))
+        .when(offset > -max + px(1.), |el| el.child(fade(false)))
+}
+
 /// What a pane shows.
 enum PaneView {
     Session(String),
@@ -79,11 +112,13 @@ enum PaneView {
 }
 
 impl ProjectWindow {
+    /// The top row, in the title bar: Claude and the terminals (with "+"),
+    /// then the toolbar commands and Split. Files have their own row below
+    /// (`render_doc_strip`), so these never scroll out of sight behind them.
     fn render_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::of(cx);
-        // The tabs scroll sideways when there are many; the commands and
-        // Split stay put, after a divider. The children's order (Claude,
-        // the terminals, "+", the docs) is what `show_current` scrolls by.
+        // The children's order (Claude, the terminals, "+") is what
+        // `show_current` scrolls by.
         let mut strip = div()
             .id("tab-strip")
             .flex()
@@ -135,10 +170,50 @@ impl ProjectWindow {
                 .tooltip("New Terminal (⌘⇧T)")
                 .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
         );
+        let strip = with_fades(strip, &self.tab_scroll, &c);
+        let commands = self.render_command_buttons(cx);
+        div()
+            .flex()
+            .items_center()
+            .size_full()
+            .min_w_0()
+            .child(strip)
+            .child(div().flex_shrink_0().w(px(1.)).h(px(18.)).mx_2().bg(c.border))
+            .child(commands)
+            .child(
+                div().flex_shrink_0().ml_1().child(
+                    Button::new("toggle-split")
+                        .ghost()
+                        .size(ButtonSize::Sm)
+                        .label(if self.split.is_some() { "Unsplit" } else { "Split" })
+                        .tooltip("Split View (⌘\\)")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The second row: the open files, diffs, commits, pull requests… as
+    /// tabs, and a ⌄ list of them all. Shown only while one is open.
+    fn render_doc_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.docs.is_empty() {
+            return None;
+        }
+        let c = Colors::of(cx);
+        // The children's order (the docs) is what `show_current` scrolls by.
+        let mut strip = div()
+            .id("doc-strip")
+            .flex()
+            .items_center()
+            .gap_1()
+            .size_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.doc_scroll);
         for i in 0..self.docs.len() {
             let title = self.docs[i].title(cx);
             let dirty = self.docs[i].is_dirty(cx);
             let active = self.tab == Tab::Doc(i);
+            let icon = crate::tab_menu::doc_icon(&self.docs[i].key);
             let drag = DraggedDoc {
                 key: self.docs[i].key.clone(),
                 title: title.clone().into(),
@@ -148,6 +223,13 @@ impl ProjectWindow {
                 .max_w(px(240.))
                 .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.show_doc(i, window, cx)))
+                .child(
+                    Icon::from(icon)
+                        .size_3p5()
+                        .flex_shrink_0()
+                        .mr_0p5()
+                        .text_color(if active { c.foreground } else { c.muted_foreground }),
+                )
                 .child(div().min_w_0().truncate().child(if dirty {
                     format!("● {title}")
                 } else {
@@ -175,50 +257,44 @@ impl ProjectWindow {
                     .child(tab),
             );
         }
-        // A fade at an edge with more tabs beyond it, so a cut-off tab
-        // doesn't run into what is next to the strip. (Scroll offsets
-        // go from 0 down to -max.)
-        let offset = self.tab_scroll.offset().x;
-        let max = self.tab_scroll.max_offset().x;
-        let fade = |left: bool| {
-            let clear = gpui_kit::linear_color_stop(c.background.opacity(0.), 0.);
-            let solid = gpui_kit::linear_color_stop(c.background, 1.);
+        let strip = with_fades(strip, &self.doc_scroll, &c);
+        let list_this = cx.entity().downgrade();
+        let count = self.docs.len();
+        Some(
             div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(px(32.))
-                .map(|el| if left { el.left_0() } else { el.right_0() })
-                .bg(gpui_kit::linear_gradient(if left { 270. } else { 90. }, clear, solid))
-        };
-        let strip = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(strip)
-            .when(offset < px(-1.), |el| el.child(fade(true)))
-            .when(offset > -max + px(1.), |el| el.child(fade(false)));
-        let commands = self.render_command_buttons(cx);
-        div()
-            .flex()
-            .items_center()
-            .size_full()
-            .min_w_0()
-            .child(strip)
-            .child(div().flex_shrink_0().w(px(1.)).h(px(18.)).mx_2().bg(c.border))
-            .child(commands)
-            .child(
-                div().flex_shrink_0().ml_1().child(
-                    Button::new("toggle-split")
-                        .ghost()
-                        .size(ButtonSize::Sm)
-                        .label(if self.split.is_some() { "Unsplit" } else { "Split" })
-                        .tooltip("Split View (⌘\\)")
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
-                ),
-            )
-            .into_any_element()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .h(px(32.))
+                .pl_2()
+                .pr_1()
+                .border_b_1()
+                .border_color(c.border)
+                .child(strip)
+                .child(
+                    div().flex_shrink_0().ml_1().child(
+                        gpui_cn::DropdownMenu::new("open-files", &self.open_files_menu)
+                            .trigger(
+                                Button::new("open-files-trigger")
+                                    .ghost()
+                                    .size(ButtonSize::Xs)
+                                    .icon(Icon::from(gpui_kit::assets::IconName::ChevronDown))
+                                    .tooltip(if count == 1 {
+                                        "1 open tab".to_owned()
+                                    } else {
+                                        format!("All {count} open tabs")
+                                    }),
+                            )
+                            .items(move |_, cx| {
+                                let Some(this) = list_this.upgrade() else {
+                                    return Vec::new();
+                                };
+                                this.read(cx).open_files_menu(&this, cx)
+                            }),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn main_pane(&self) -> Option<PaneView> {
@@ -671,6 +747,7 @@ impl Render for ProjectWindow {
         let quick_open = self.quick_open.clone();
         let find = self.find.clone().filter(|_| self.find_open);
         let tabs = self.render_tab_strip(cx);
+        let doc_tabs = self.render_doc_strip(cx);
         let banner = self.render_banner(cx);
         let right = self.render_right(cx);
         let right = self.with_notes(right);
@@ -839,6 +916,7 @@ impl Render for ProjectWindow {
                                 .flex()
                                 .flex_col()
                                 .child(TitleBar::new().inset(false).child(tabs))
+                                .children(doc_tabs)
                                 .children(banner)
                                 .child(
                                     div()

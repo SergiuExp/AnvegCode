@@ -5,6 +5,8 @@
 //!
 //! Closing several tabs saves what autosave can, closes the rest straight
 //! away, and asks once about files whose edits it couldn't save.
+//!
+//! Also the ⌄ list at the end of the file tabs' row, of every open tab.
 
 use anveg_core::config::DocKey;
 use gpui_cn::prelude::*;
@@ -31,6 +33,18 @@ pub fn is_diff(key: &DocKey) -> bool {
     matches!(key, DocKey::GitDiff { .. } | DocKey::Commit { .. } | DocKey::Compare { .. })
 }
 
+/// The icon of a document tab: the file's type for a file, a diff icon
+/// for changes, a page otherwise.
+pub fn doc_icon(key: &DocKey) -> IconName {
+    match key {
+        DocKey::File { path } => {
+            crate::file_icons::file_icon(&path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+        }
+        key if is_diff(key) => IconName::FileDiff,
+        _ => IconName::FileText,
+    }
+}
+
 /// The tabs `which` closes, `at` being the right-clicked one, in tab order.
 pub fn pick(keys: &[DocKey], at: usize, which: Which) -> Vec<DocKey> {
     keys.iter()
@@ -48,6 +62,46 @@ pub fn pick(keys: &[DocKey], at: usize, which: Which) -> Vec<DocKey> {
 }
 
 impl ProjectWindow {
+    /// The ⌄ list of every open tab, the shown one checked, then Close All
+    /// Tabs.
+    pub fn open_files_menu(&self, this: &Entity<ProjectWindow>, cx: &gpui_kit::App) -> Vec<MenuEntry> {
+        let mut entries: Vec<MenuEntry> = self
+            .docs
+            .iter()
+            .enumerate()
+            .map(|(i, doc)| {
+                let weak = this.downgrade();
+                let key = doc.key.clone();
+                MenuEntry::Item(
+                    CnMenuItem::new(format!("open-tab-{i}"), doc.title(cx))
+                        .icon(doc_icon(&doc.key))
+                        .checked(self.tab == Tab::Doc(i))
+                        .on_select(move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                // By key: the list may be older than the tabs.
+                                if let Some(i) = this.docs.iter().position(|d| d.key == key) {
+                                    this.show_doc(i, window, cx);
+                                }
+                            });
+                        }),
+                )
+            })
+            .collect();
+        if let Some(first) = self.docs.first() {
+            let weak = this.downgrade();
+            let key = first.key.clone();
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::Item(
+                CnMenuItem::new("open-tabs-close-all", "Close All Tabs")
+                    .icon(IconName::CopyX)
+                    .on_select(move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.close_tabs_around(&key, Which::All, window, cx));
+                    }),
+            ));
+        }
+        entries
+    }
+
     /// The menu for the tab of `key`, built as it opens.
     pub fn doc_tab_menu(&self, key: &DocKey, this: &Entity<ProjectWindow>) -> Vec<MenuEntry> {
         let keys: Vec<DocKey> = self.docs.iter().map(|d| d.key.clone()).collect();

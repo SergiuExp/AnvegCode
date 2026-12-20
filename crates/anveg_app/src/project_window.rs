@@ -271,6 +271,8 @@ pub struct ProjectWindow {
     pub notes_state: Entity<ResizableState>,
     /// The right side's tab strip, to scroll the shown tab into view.
     pub tab_scroll: gpui_kit::ScrollHandle,
+    /// The file tabs' row (below the Claude and terminal tabs).
+    pub doc_scroll: gpui_kit::ScrollHandle,
     pub saved_expanded: Vec<PathBuf>,
     /// This project is the shown tab of its window. A hidden one draws
     /// nothing, keeps its terminals hidden and runs no panels.
@@ -284,6 +286,8 @@ pub struct ProjectWindow {
     pub context_menu: Entity<MenuState>,
     /// The editor and diff tabs' right-click menu (`tab_menu`).
     pub doc_tab_menu: Entity<MenuState>,
+    /// The ⌄ list of every open file, at the end of the file tabs' row.
+    pub open_files_menu: Entity<MenuState>,
     /// The “⋯” menus of the session bars: main pane, split pane.
     pub session_menus: [Entity<MenuState>; 2],
     /// Each session bar's width at its last paint (main pane, split pane),
@@ -339,6 +343,8 @@ impl ProjectWindow {
         subscriptions.push(cx.observe(&context_menu, |_, _, cx| cx.notify()));
         let doc_tab_menu = cx.new(MenuState::new);
         subscriptions.push(cx.observe(&doc_tab_menu, |_, _, cx| cx.notify()));
+        let open_files_menu = cx.new(MenuState::new);
+        subscriptions.push(cx.observe(&open_files_menu, |_, _, cx| cx.notify()));
         let session_menus = [cx.new(MenuState::new), cx.new(MenuState::new)];
         for menu in &session_menus {
             subscriptions.push(cx.observe(menu, |_, _, cx| cx.notify()));
@@ -512,6 +518,7 @@ impl ProjectWindow {
             logs_height: saved.logs_height.clamp(80.0, 1200.0),
             logs_state,
             tab_scroll: gpui_kit::ScrollHandle::new(),
+            doc_scroll: gpui_kit::ScrollHandle::new(),
             saved_expanded: saved.expanded_folders.clone(),
             sidebar_state,
             split_state,
@@ -524,6 +531,7 @@ impl ProjectWindow {
             background_runs: std::collections::HashMap::new(),
             context_menu,
             doc_tab_menu,
+            open_files_menu,
             session_menus,
             toolbar_widths: Default::default(),
             usage_panel: None,
@@ -1529,13 +1537,13 @@ impl ProjectWindow {
     /// Apply visibility to every terminal and focus the main pane.
     pub fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dedupe_split();
-        // Children of the strip: Claude, the terminals, "+", then the docs.
-        let strip_index = match self.tab {
-            Tab::Claude => 0,
-            Tab::Terminal(i) => 1 + i,
-            Tab::Doc(i) => 2 + self.terminals.len() + i,
-        };
-        self.tab_scroll.scroll_to_item(strip_index);
+        // The top row's children: Claude, the terminals, "+". The file
+        // row's: the docs.
+        match self.tab {
+            Tab::Claude => self.tab_scroll.scroll_to_item(0),
+            Tab::Terminal(i) => self.tab_scroll.scroll_to_item(1 + i),
+            Tab::Doc(i) => self.doc_scroll.scroll_to_item(i),
+        }
         let ids: Vec<String> = self.running.keys().cloned().collect();
         for id in &ids {
             let visible = self.is_session_visible(id);

@@ -2520,3 +2520,34 @@ The Find bar's buttons (match case, replace, previous, next, close) had no toolt
 - [ ] Hovering each button in a file's Find bar shows its tooltip, in light and dark.
 - [ ] Clicking a button hides its tooltip until the pointer moves away; closing the bar with × doesn't leave a tooltip behind.
 - [ ] Other tooltips (toolbar, Find in Files, tabs) still behave as before.
+
+## Two tab rows: sessions and terminals above, files below
+
+The Claude, terminal and file tabs and the toolbar commands shared one row. With a few files open, the Claude and Terminal tabs scrolled out of sight on the left, and the row was hard to read. The owner chose two rows (option "Two rows (Recommended)" of three offered: two rows; one row with the sessions pinned; two rows with the commands on the file row).
+
+**Done**
+- **Top row** (in the title bar, beside the sidebar's tabs): Claude, the terminals and "+", then the toolbar commands and Split, as before. It scrolls on its own if there are many terminals.
+- **File row** below it, shown only while a file, diff, commit, pull request or CI run is open:
+  - its tabs scroll on their own, with the same edge fades;
+  - each tab has an icon by type (the file's type, a diff icon for changes, a page otherwise);
+  - a ⌄ at the end lists every open tab, with the shown one ticked, then Close All Tabs. Picking one shows it and scrolls the row to it.
+- Right-click, dragging a tab onto a pane, the ● for unsaved edits and the × are unchanged.
+- Only one tab is highlighted across both rows: the one shown.
+
+**Code**
+- `panes.rs`: `render_tab_strip` now builds the top row only, and the new `render_doc_strip` builds the file row. The shared `with_fades` helper draws the fades for both. The file row goes between the title bar and the banner.
+- `project_window.rs`: a `doc_scroll` handle and an `open_files_menu` menu state. `show_current` scrolls the row that holds the shown tab.
+- `tab_menu.rs`: `doc_icon` and `open_files_menu`.
+
+**Verified (sandbox, Xvfb)**
+- With 8 files and 2 terminals open, Claude, Terminal 1 and Terminal 2 stayed in the top row, and the files scrolled in theirs with a fade.
+- The ⌄ list showed all 8 with icons, the shown one ticked. Picking build.sh showed it and scrolled the row back to the start.
+- Clicking Claude showed the start screen with the file row still there.
+- Diff tabs (main.rs changes, http.rs new) showed the diff icon, in the light theme.
+
+**Manual checks (Mac)**
+- [ ] With many files open, Claude and the terminals stay visible; ⌘T, ⌘1…9 and ⇧⌘[ / ] still switch.
+- [ ] The file row appears with the first open file and goes away with the last one closed.
+- [ ] The ⌄ list shows every tab; choosing one shows it; Close All Tabs asks about unsaved edits as before.
+- [ ] Right-click on a file tab, dragging it onto a pane, and the trackpad's sideways scroll on both rows still work.
+- [ ] In the split view, the rows still belong to the main pane as before.
