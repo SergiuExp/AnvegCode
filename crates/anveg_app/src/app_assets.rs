@@ -75,6 +75,8 @@ gpui_kit::assets::icon_assets!(
         SquarePlus,
         ClipboardCopy,
         Trash,
+        // A terminal's right-click menu (Copy is in the default set).
+        ClipboardPaste,
         // A session's right-click menu, and New Session in Worktree.
         MessageCircle,
         Columns2,

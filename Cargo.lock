@@ -2259,8 +2259,6 @@ dependencies = [
 [[package]]
 name = "gpui-cn"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9829ba05f7fb95f8743ab3f5470fca74d2aec61b629e52cfd3b7d7320d4a213"
 dependencies = [
  "ghostty-vt",
  "gpui-kit",

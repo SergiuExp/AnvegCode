@@ -2551,3 +2551,35 @@ The Claude, terminal and file tabs and the toolbar commands shared one row. With
 - [ ] The ⌄ list shows every tab; choosing one shows it; Close All Tabs asks about unsaved edits as before.
 - [ ] Right-click on a file tab, dragging it onto a pane, and the trackpad's sideways scroll on both rows still work.
 - [ ] In the split view, the rows still belong to the main pane as before.
+
+## Terminals: ⌘K clears, and a right-click menu
+
+The owner asked for ⌘K to clear the terminal, and for a right-click menu with copy, paste and clear.
+
+**Done**
+- **⌘K** clears the screen and the scrollback in every terminal (the Claude tab and the shells), as Ghostty's ⌘K does:
+  - at a shell prompt, the prompt and anything typed are drawn again at the top;
+  - while a program runs, its current line moves to the top and the lines above it go;
+  - on a full-screen program's screen (vim, less), nothing happens.
+- **Right-click** in a terminal opens a menu: Copy (only when text is selected), Paste and Clear, each with its shortcut. The selection stays while the menu is open. The menu opens even under a program that reports the mouse: such a program no longer gets right clicks.
+- gpui-cn's Clear only sent ^L, which left the scrollback, and nothing public could erase it. So gpui-cn 0.9.0 is now vendored and patched (`vendor/gpui-cn`, `PATCHED.md`; Apache-2.0 with the MIT Muxy portions, as before; THIRD_PARTY.md updated).
+
+**Code**
+- `vendor/gpui-cn`: `TerminalInput::ClearScreen`, handled in `Core::input`, with three tests; `TerminalState::clear_screen`. The `Clear` action calls it.
+- `crates/anveg_term/src/lib.rs`: ⌘K bound to `Clear`; the menu (`ContextMenu` around the terminal, `menu_entries`); right-click passthrough off; `TerminalView::clear`.
+- `crates/anveg_app/src/app_assets.rs`: the ClipboardPaste icon.
+
+**Verified (sandbox, Xvfb; a temporary ⌥K stood in for ⌘K, which doesn't reach the app there)**
+- After 80 lines of output, with three lines selected, right-click showed Copy, Paste and Clear with their shortcuts, and the selection stayed.
+- Copy, then Paste from the menu, put the three lines on the shell's command line (as a bracketed paste). With nothing selected, Copy was greyed out.
+- Clear from the menu at the prompt: the screen emptied, the prompt came back at the top with the pasted text, and scrolling up showed no older lines.
+- The shortcut while `cat` ran, with "typing" entered: "typing" moved to the top row with the cursor after it, and the scrollback was empty.
+- The vendored crate's 256 tests pass, including the three new ones.
+
+**Manual checks (Mac)**
+- [ ] ⌘K in a shell tab after some output: the prompt is at the top and nothing is left above it when scrolling up.
+- [ ] ⌘K in the Claude tab while Claude Code runs: the screen clears and Claude Code goes on drawing below (as in Ghostty).
+- [ ] ⌘K in vim or less does nothing.
+- [ ] Right-click with and without a selection: Copy is enabled only with one; Paste pastes; Clear clears; the menu shows ⌘C, ⌘V and ⌘K.
+- [ ] Right-click opens the menu in a program that uses the mouse (for example `htop`, or vim with `:set mouse=a`).
+- [ ] ⌃-click (the Mac's other right click) opens the menu too.

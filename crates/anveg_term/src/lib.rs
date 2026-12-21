@@ -13,6 +13,8 @@
 //!   is visible ([`TerminalView::set_visible`]);
 //! - synchronized output, bracketed paste, the kitty keyboard protocol,
 //!   mouse reporting, ⌘-click on links, selection and ⌘C;
+//! - ⌘K and a right-click menu (Copy, Paste, Clear) — clearing erases the
+//!   screen and the scrollback, as Ghostty's ⌘K;
 //! - stopping a program sends SIGHUP, then SIGTERM, then SIGKILL to its
 //!   process group.
 
@@ -25,10 +27,13 @@ use std::rc::Rc;
 use anveg_core::files::{PathLink, path_link_at};
 use anveg_core::launcher::LaunchSpec;
 use gpui_cn::ActiveTheme as _;
+use gpui_cn::prelude::Disableable as _;
 use gpui_cn::terminal::{
     EngineOptions, LocalTerminalOptions, Terminal, TerminalAppearance, TerminalColors,
     TerminalConfig, TerminalEvent, TerminalState, TerminalStatus, WorkingDirectory,
 };
+use gpui_cn::{ContextMenu, MenuEntry, MenuItem, MenuState};
+use gpui_kit::assets::IconName;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
@@ -52,7 +57,7 @@ pub fn init(cx: &mut App) {
 fn key_bindings() -> Vec<KeyBinding> {
     use gpui_cn::terminal::KEY_CONTEXT;
     use gpui_cn::terminal::actions::{
-        Copy, DecreaseFontSize, IncreaseFontSize, Paste, ResetFontSize, ScrollPageDown,
+        Clear, Copy, DecreaseFontSize, IncreaseFontSize, Paste, ResetFontSize, ScrollPageDown,
         ScrollPageUp, ScrollToBottom, ScrollToTop, SelectAll,
     };
     let context = Some(KEY_CONTEXT);
@@ -60,6 +65,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", Copy, context),
         KeyBinding::new("cmd-v", Paste, context),
         KeyBinding::new("cmd-a", SelectAll, context),
+        KeyBinding::new("cmd-k", Clear, context),
         KeyBinding::new("cmd-up", ScrollToTop, context),
         KeyBinding::new("cmd-down", ScrollToBottom, context),
         KeyBinding::new("cmd-pageup", ScrollPageUp, context),
@@ -148,7 +154,9 @@ pub struct TerminalView {
     option_as_meta: bool,
     /// Where the terminal was last drawn.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    _subscriptions: [Subscription; 3],
+    /// The right-click menu.
+    menu: Entity<MenuState>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -167,7 +175,15 @@ impl TerminalView {
             .with_appearance(appearance(settings))
             .with_colors(colors_for(cx.theme().is_dark()));
         tracing::info!(program = ?spec.program, args = ?spec.args, cwd = ?spec.cwd, "starting terminal");
-        let state = cx.new(|cx| TerminalState::local(options, config, window, cx));
+        let state = cx.new(|cx| {
+            let mut state = TerminalState::local(options, config, window, cx);
+            // A right click always opens our menu, even under a program
+            // that reports the mouse.
+            state.set_right_click_passthrough(false);
+            state
+        });
+        let menu = cx.new(MenuState::new);
+        let menu_changes = cx.observe(&menu, |_, _, cx| cx.notify());
         let events = cx.subscribe(&state, |this, state, event, cx| {
             this.forward(&state, event, cx);
         });
@@ -190,7 +206,8 @@ impl TerminalView {
             state,
             option_as_meta: settings.option_as_meta,
             bounds: Rc::default(),
-            _subscriptions: [events, frames, appearance],
+            menu,
+            _subscriptions: [events, frames, appearance, menu_changes],
         }
     }
 
@@ -295,6 +312,43 @@ impl TerminalView {
         self.state.update(cx, |state, cx| state.close(cx));
     }
 
+    /// Clear the screen and the scrollback, as ⌘K does: nothing under a
+    /// full-screen program; at a shell prompt the prompt is drawn again;
+    /// otherwise the cursor's line moves to the top.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.clear_screen(cx));
+    }
+
+    /// The right-click menu's rows. The actions go to the terminal, so the
+    /// rows show their shortcuts.
+    fn menu_entries(&self, cx: &App) -> Vec<MenuEntry> {
+        use gpui_cn::terminal::actions::{Clear, Copy, Paste};
+        let state = self.state.read(cx);
+        let focus = state.focus_handle();
+        vec![
+            MenuEntry::Item(
+                MenuItem::new("terminal-copy", "Copy")
+                    .icon(IconName::Copy)
+                    .disabled(!state.has_selection())
+                    .action(Copy)
+                    .action_context(focus),
+            ),
+            MenuEntry::Item(
+                MenuItem::new("terminal-paste", "Paste")
+                    .icon(IconName::ClipboardPaste)
+                    .action(Paste)
+                    .action_context(focus),
+            ),
+            MenuEntry::Separator,
+            MenuEntry::Item(
+                MenuItem::new("terminal-clear", "Clear")
+                    .icon(IconName::BrushCleaning)
+                    .action(Clear)
+                    .action_context(focus),
+            ),
+        ]
+    }
+
     /// Give the terminal keyboard focus.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let handle = self.state.read(cx).focus_handle().clone();
@@ -393,6 +447,25 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = self.bounds.clone();
+        let this = cx.entity().downgrade();
+        let menu_id = SharedString::from(format!("terminal-menu-{}", self.id));
+        ContextMenu::new(menu_id, &self.menu)
+            .items(move |_, cx| {
+                this.upgrade()
+                    .map(|this| this.read(cx).menu_entries(cx))
+                    .unwrap_or_default()
+            })
+            .size_full()
+            .child(self.render_terminal(bounds, cx))
+    }
+}
+
+impl TerminalView {
+    fn render_terminal(
+        &self,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .size_full()
             .relative()

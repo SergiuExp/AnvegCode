@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/anveg_core", "crates/anveg_term", "crates/anveg_lsp", "crates/anveg_app", "crates/anveg_hook"]
 # Patched copies of dependencies (see [patch.crates-io] below): not members,
 # so the workspace's lints and tests don't run over them.
-exclude = ["vendor/gpui-base", "vendor/gpui-component"]
+exclude = ["vendor/gpui-base", "vendor/gpui-cn", "vendor/gpui-component"]
 
 [workspace.package]
 version = "0.1.0"
@@ -99,6 +99,7 @@ expect_used = "warn"
 # Revisit when gpui-kit is upgraded.
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
+gpui-cn = { path = "vendor/gpui-cn" }
 gpui-component = { path = "vendor/gpui-component" }
 
 [profile.dev.package]
