@@ -12,6 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
+
 use ropey::{Rope, RopeSlice};
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -44,6 +45,26 @@ use crate::input::{
 };
 use crate::overscroll::Overscroll;
 use crate::{AutoScroll, StepAction, TestSupportExt as _};
+
+/// Anveg patch: a short text drawn before each line number, such as git
+/// blame. Set with [`InputBaseState::set_gutter_labels`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GutterLabels {
+    /// The column's width in characters of the editor font; longer texts
+    /// are cut at the column's edge.
+    pub width: usize,
+    /// One per buffer line, in order; lines past the end get none.
+    pub lines: Vec<GutterLabel>,
+}
+
+/// Anveg patch: one line's [`GutterLabels`] entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GutterLabel {
+    /// May be empty (for example to show only the bar).
+    pub text: SharedString,
+    /// A thin bar at the gutter's left edge (for example by age).
+    pub bar: Option<gpui::Hsla>,
+}
 
 pub(super) const EDITOR_ELEMENT_ID: &str = "input-state";
 
@@ -461,6 +482,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The marked range is the temporary insert text on IME typing.
     pub(super) ime_marked_range: Option<CursorSelection>,
     pub(super) last_layout: Option<LastLayout>,
+    /// Anveg patch: text drawn before the line numbers.
+    pub(super) gutter_labels: Option<Rc<GutterLabels>>,
+    /// Anveg patch: where each visible line's label was last painted.
+    pub(super) gutter_label_hits: Vec<(Bounds<Pixels>, usize)>,
     /// Fresh caret geometry stashed during prepaint for caret-anchored popups.
     ///
     /// Popups are positioned in their deferred prepaint, which runs after the
@@ -990,6 +1015,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             number_max: None,
             mode: LayoutMode::default(),
             last_layout: None,
+            gutter_labels: None,
+            gutter_label_hits: Vec::new(),
             prepaint_caret_geometry: None,
             last_bounds: None,
             revealed_viewport: None,
@@ -3468,6 +3495,31 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Laid-out line height; `None` before first layout.
     pub fn line_height(&self) -> Option<gpui::Pixels> {
         self.last_layout.as_ref().map(|l| l.line_height)
+    }
+
+    /// Anveg patch: show `labels` before the line numbers (with line
+    /// numbers on), or remove them with `None`.
+    pub fn set_gutter_labels(&mut self, labels: Option<GutterLabels>, cx: &mut Context<Self>) {
+        if self.gutter_labels.as_deref() == labels.as_ref() {
+            return;
+        }
+        self.gutter_labels = labels.map(Rc::new);
+        cx.notify();
+    }
+
+    /// Anveg patch: the labels shown before the line numbers.
+    pub fn gutter_labels(&self) -> Option<&GutterLabels> {
+        self.gutter_labels.as_deref()
+    }
+
+    /// Anveg patch: the buffer line (zero based) whose gutter label is
+    /// under `position` (window coordinates), as last drawn.
+    pub fn gutter_label_at(&self, position: Point<Pixels>) -> Option<usize> {
+        self.gutter_labels.as_ref()?;
+        self.gutter_label_hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&position))
+            .map(|&(_, line)| line)
     }
 
     /// Returns the active selection as a byte range into the text.

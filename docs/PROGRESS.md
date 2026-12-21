@@ -2635,3 +2635,45 @@ The owner asked for a file's git history, "and also ability to retrieve that his
 - [ ] Get on a folder: what is changed, brought back and removed matches the question; files not in git stay; `git status` shows the changes and `git diff --cached` is as before.
 - [ ] After a commit, the History tab's list gains the new commit.
 - [ ] Copy Commit Hash, Whole Commit, and the Split / Unified switch in the History tab.
+
+---
+
+## Blame in the line-number gutter (2026-12-21)
+
+The owner asked for blame next to the line numbers. Plan agreed first: author and relative age, off by default with a right-click toggle, click opens History at that commit.
+
+**Done**
+- Right-click in a file ▸ **Show Blame** / **Hide Blame**, per tab, off by default.
+- Before each line number: the author (10 characters, cut with "…") and the age ("3 wk ago", "2 yr ago"), in the line number's colour, so the current line's is brighter. The text is on the first line of each run of lines from one commit; the bar is on every line.
+- The bar at the gutter's edge is blue, solid for changes from the last week, fading (by the log of the age) to faint at two years. Lines changed here or in the working tree say "Not committed", with a grey bar.
+- Hover a label: a card with the author, the local date and time, the whole commit message (12 lines at most), the short hash and "Click to show in History".
+- Click a label: the file's History tab opens (or comes forward) with that commit selected and its diff shown. A commit older than the list's 1,000 rows gets a notice instead.
+- Blame runs on the editor's text, saved or not (`git blame --contents -`, with the file's line endings and final newline), so labels follow edits: it runs again 0.4 s after typing stops, a newer run replacing an older one. It also runs again after each git refresh (a commit, a pull, a switch).
+- Not for: files git doesn't track ("No blame: x isn't committed yet."), files outside a repository, a repository without commits, binary and non-UTF-8 files, files over the editor's size limit or over 20,000 lines. Each says why in a notice. A later failure (the file deleted meanwhile) keeps the labels showing.
+- `relative` times past a year now read "N yr ago" (they read "13 mo ago" before), everywhere they're used.
+
+**Code**
+- gpui-base patch 4 (`vendor/gpui-base/PATCHED.md`): `GutterLabels` / `GutterLabel`, `set_gutter_labels`, `gutter_label_at`, the column in layout and paint. Test `gutter_labels_widen_the_gutter_and_hit_by_line`; all 1498 crate tests pass.
+- `anveg_core::git`: `Git::blame` (`--porcelain --contents -`, then the commits' whole messages in one `git log --no-walk --stdin`), `parse_blame`, `Blame`, `BlameCommit`. Test `blame_reads_the_editors_text` (edited and added lines are uncommitted, the rest keep their commits; an untracked file fails).
+- `anveg_core::time`: `date_time_label` / `local_date_time_label`, and the year bucket in `relative` (tests updated).
+- `blame.rs` (new): label text, bar colour, the hover card, error wording (three tests).
+- `editor_view.rs`: `toggle_blame`, `run_blame`, `blame_done`, hover and click on a wrapper around the editor (`capture_any_mouse_down` stops the click reaching the editor only when it lands on a label), `git_changed`. New `ToggleBlame` action; `code_menu` takes `blame: Option<bool>` in place of `history: bool`.
+- `history_view.rs`: `select_sha`, now or once the list loads. New `WorkspaceEvent::ShowHistoryAt`; `ProjectWindow::show_history` takes the commit; `reload_git_docs` tells editors.
+
+**Verified (sandbox, Xvfb, test repo)**
+- src/main.rs (4 commits and an uncommitted line) ▸ Show Blame: each run of lines had "T  3 wk ago" on its first line, matching `git blame`; the last line said "Not committed". The menu then said Hide Blame, and Hide Blame removed the column.
+- Hovering line 4 showed "T · Nov 26, 2026 at 2:14am", "Tweak the totals", "3397730 · Click to show in History".
+- Clicking line 10's label opened History: main.rs with "Add the logs panel" selected and its diff. With that tab open, clicking line 1's label selected "Initial commit".
+- Typing a new first line: after a moment it said "Not committed" and every other label moved down with its line.
+- A commit made in a terminal: the labels on the committed lines changed to "Blamer  just now" with a solid bar.
+- Show Blame on an untracked file: the notice "No blame: http.rs isn't committed yet.", and no column.
+
+**Manual checks (Mac)**
+- [ ] Show Blame on a file with a long history: labels line up with the numbers, the column doesn't cover text, scrolling keeps them in step.
+- [ ] Soft wrap on: a wrapped line has its label on its first row only. Folding a block hides its lines' labels.
+- [ ] Hover card near the window's right and bottom edges stays on screen; it goes away when the mouse leaves the gutter.
+- [ ] Clicking a label opens History at that commit; clicking a "Not committed" label does nothing; clicking line numbers and fold arrows still works as before.
+- [ ] Type, paste and undo: labels catch up a moment later. Commit from the Git tab: the lines become committed.
+- [ ] A CRLF file and a file without a final newline: unchanged lines keep their commits (not "Not committed").
+- [ ] Light and dark appearance: the label text and bars are readable.
+- [ ] Two tabs of the same repository: blame is on only where it was turned on.

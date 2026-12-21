@@ -47,6 +47,8 @@ fn diagnostic_highlight_style(
     }
 }
 
+/// Anveg patch: room between the gutter's edge (and its bar) and a label.
+const GUTTER_LABEL_INSET: Pixels = px(8.);
 const BOTTOM_MARGIN_ROWS: usize = 3;
 pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
@@ -1173,6 +1175,41 @@ impl<M: InputModeKind> TextElement<M> {
         }
 
         (visible_range, visible_buffer_lines, visible_top)
+    }
+
+    /// Anveg patch: the gutter labels' column width (zero without labels
+    /// or line numbers): `width` characters and a space.
+    fn layout_gutter_labels(
+        state: &InputBaseState<M>,
+        font_size: Pixels,
+        style: &TextStyle,
+        window: &mut Window,
+    ) -> Pixels {
+        let Some(labels) = state.gutter_labels.as_ref().filter(|l| l.width > 0) else {
+            return px(0.);
+        };
+        if !state.mode.line_number() {
+            return px(0.);
+        }
+        let probe = "0".repeat(labels.width + 1);
+        let len = probe.len();
+        window
+            .text_system()
+            .shape_line(
+                probe.into(),
+                font_size,
+                &[TextRun {
+                    len,
+                    font: style.font(),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width
+            + GUTTER_LABEL_INSET
     }
 
     /// Return (line_number_width, line_number_len)
@@ -2438,6 +2475,9 @@ pub(super) struct PrepaintState {
     ///
     /// The child is the soft lines.
     line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
+    /// Anveg patch: each visible line's gutter label and bar, in step
+    /// with `line_numbers`.
+    gutter_labels: Vec<Option<(Option<ShapedLine>, Option<Hsla>)>>,
     /// Size of the scrollable area by entire lines.
     scroll_size: Size<Pixels>,
     /// Caret bounds for every selection, active flagged.
@@ -2754,6 +2794,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // Calculate the width of the line numbers
         let (line_number_width, line_number_len) =
             Self::layout_line_numbers(&state, &text, text_size, &text_style, window);
+        // Anveg patch: the gutter labels go before the numbers.
+        let gutter_label_width = Self::layout_gutter_labels(&state, text_size, &text_style, window);
+        let line_number_width = line_number_width + gutter_label_width;
 
         let mut bounds = bounds;
         let wrap_width = if multi_line && state.soft_wrap {
@@ -2840,6 +2883,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             wrap_width,
             wrapping_indent,
             line_number_width,
+            gutter_label_width,
             space_width,
             lines: Rc::new(vec![]),
             cursor_bounds: None,
@@ -3131,6 +3175,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         );
 
         let state = self.state.read(cx);
+        let mut gutter_labels = Vec::new();
         let line_numbers = if state.mode.line_number() {
             let mut line_numbers = Vec::with_capacity(last_layout.visible_buffer_lines.len());
             let other_line_runs = vec![TextRun {
@@ -3175,6 +3220,25 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         .text_system()
                         .shape_line(line_no, text_size, &runs, None),
                 );
+                // Anveg patch: this line's gutter label.
+                let label = state
+                    .gutter_labels
+                    .as_ref()
+                    .filter(|_| last_layout.gutter_label_width > px(0.))
+                    .and_then(|l| l.lines.get(buffer_line))
+                    .filter(|l| !l.text.is_empty() || l.bar.is_some());
+                gutter_labels.push(label.map(|label| {
+                    let text = (!label.text.is_empty()).then(|| {
+                        let run = TextRun {
+                            len: label.text.len(),
+                            ..runs[0].clone()
+                        };
+                        window
+                            .text_system()
+                            .shape_line(label.text.clone(), text_size, &[run], None)
+                    });
+                    (text, label.bar)
+                }));
                 for _ in 0..line.wrapped_lines.len().saturating_sub(1) {
                     sub_lines.push(ShapedLine::default());
                 }
@@ -3217,6 +3281,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             last_layout,
             scroll_size,
             line_numbers,
+            gutter_labels,
             cursor_infos,
             cursor_scroll_offset,
             current_row,
@@ -3477,6 +3542,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         // Paint line numbers
         let mut offset_y = px(0.);
+        let mut label_hits = Vec::new();
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
             offset_y += invisible_top_padding;
 
@@ -3496,9 +3562,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window.paint_quad(fill(gutter_bounds, gutter_bg));
 
             // Each item is the normal lines.
-            for (lines, &buffer_line) in line_numbers
+            let label_width = prepaint.last_layout.gutter_label_width;
+            for (ix, (lines, &buffer_line)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
                 let p = point(input_bounds.origin.x, origin.y + offset_y);
                 let is_active = prepaint.current_row == Some(buffer_line);
@@ -3517,6 +3585,30 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     }
                 }
 
+                // Anveg patch: the gutter label, cut at its column, and
+                // its bar at the gutter's edge; the number after it.
+                if let Some(Some((label, bar))) = prepaint.gutter_labels.get(ix) {
+                    if let Some(bar) = bar {
+                        window.paint_quad(fill(
+                            Bounds::new(point(gutter_bounds.origin.x, p.y), size(px(3.), height)),
+                            *bar,
+                        ));
+                    }
+                    if let Some(label) = label {
+                        let at = point(p.x + GUTTER_LABEL_INSET, p.y);
+                        let column = Bounds::new(at, size((label_width - GUTTER_LABEL_INSET - px(4.)).max(px(0.)), height));
+                        window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
+                            _ = label.paint(at, line_height, TextAlign::Left, None, window, cx);
+                        });
+                    }
+                }
+                if label_width > px(0.) {
+                    label_hits.push((
+                        Bounds::new(point(gutter_bounds.origin.x, p.y), size(p.x - gutter_bounds.origin.x + label_width, height)),
+                        buffer_line,
+                    ));
+                }
+                let p = point(p.x + label_width, p.y);
                 for line in lines {
                     _ = line.paint(p, line_height, TextAlign::Left, None, window, cx);
                     offset_y += line_height;
@@ -3546,6 +3638,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         || layout.line_height != prepaint.last_layout.line_height
                 });
             state.last_layout = Some(prepaint.last_layout.clone());
+            state.gutter_label_hits = label_hits;
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
             state.set_input_bounds(input_bounds, cx);
@@ -3946,6 +4039,53 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
         }
+    }
+
+    /// Anveg patch: gutter labels widen the gutter, paint before the
+    /// numbers, and are found under the mouse by buffer line.
+    #[gpui::test]
+    fn gutter_labels_widen_the_gutter_and_hit_by_line(cx: &mut TestAppContext) {
+        let (editor, window) = decoration_editor(cx, "one\ntwo\nthree", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let gutter = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                editor.read(cx).last_layout.as_ref().unwrap().line_number_width
+            })
+        };
+        let plain = gutter(&mut cx);
+        let label = |text: &str| crate::input::GutterLabel {
+            text: text.to_owned().into(),
+            bar: Some(gpui::black()),
+        };
+        cx.update(|_, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_gutter_labels(
+                    Some(crate::input::GutterLabels {
+                        width: 10,
+                        lines: vec![label("Ann 1 day"), label(""), label("Bo 2 wk")],
+                    }),
+                    cx,
+                )
+            })
+        });
+        let labelled = gutter(&mut cx);
+        assert!(labelled > plain + px(40.), "{plain:?} -> {labelled:?}");
+        cx.update(|_, cx| {
+            let state = editor.read(cx);
+            let hits = state.gutter_label_hits.clone();
+            assert_eq!(hits.iter().map(|h| h.1).collect::<Vec<_>>(), [0, 1, 2]);
+            for (bounds, line) in &hits {
+                assert_eq!(state.gutter_label_at(bounds.center()), Some(*line));
+            }
+            // Over the text, not the labels.
+            let text = point(hits[0].0.right() + labelled, hits[0].0.center().y);
+            assert_eq!(state.gutter_label_at(text), None);
+        });
+        cx.update(|_, cx| editor.update(cx, |state, cx| state.set_gutter_labels(None, cx)));
+        assert_eq!(gutter(&mut cx), plain);
+        cx.update(|_, cx| assert_eq!(editor.read(cx).gutter_label_at(point(px(1.), px(1.))), None));
     }
 
     fn decoration_editor(

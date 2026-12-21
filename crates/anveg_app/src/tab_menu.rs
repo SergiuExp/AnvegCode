@@ -132,7 +132,7 @@ impl ProjectWindow {
             entries.push(MenuEntry::Item(
                 CnMenuItem::new("tab-history", "Show History").icon(IconName::FileClock).on_select(
                     move |window, cx| {
-                        let _ = weak.update(cx, |this, cx| this.show_history(&path, window, cx));
+                        let _ = weak.update(cx, |this, cx| this.show_history(&path, None, window, cx));
                     },
                 ),
             ));

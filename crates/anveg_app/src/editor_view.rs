@@ -12,12 +12,14 @@
 //!   stops, when the editor or the window loses focus, on closing the tab
 //!   or window and on quitting. Never for a file changed or deleted on disk
 //!   while edited here (that still asks), and never formats.
+//! - Blame (right-click ▸ Show Blame): see [`crate::blame`].
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use anveg_core::config::DocKey;
+use anveg_core::git::Blame;
 use anveg_core::files::{self, Indent, LineEnding, LoadedText, ReadOnlyReason};
 use anveg_core::fswatch;
 use anveg_lsp::lsp_types;
@@ -31,8 +33,9 @@ use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::text::TextView;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use uuid::Uuid;
 
@@ -44,6 +47,9 @@ use crate::workspace::WorkspaceEvent;
 
 /// How long after the last edit an autosave happens.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
+
+/// How long after the last edit blame runs again.
+const BLAME_DELAY: Duration = Duration::from_millis(400);
 
 /// The key context of an editor tab.
 pub const EDITOR_CONTEXT: &str = "CodeEditorTab";
@@ -85,6 +91,12 @@ pub struct EditorView {
     saving: bool,
     /// The pending autosave (restarted by every edit).
     autosave_task: Option<Task<()>>,
+    /// Blame in the gutter is on for this tab.
+    blame_on: bool,
+    blame: Option<Blame>,
+    /// The line whose blame card shows, and where the mouse is.
+    blame_hover: Option<(usize, Point<Pixels>)>,
+    blame_task: Option<Task<()>>,
     _watch: Option<fswatch::Subscription>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
@@ -176,6 +188,10 @@ impl EditorView {
             focus: cx.focus_handle(),
             saving: false,
             autosave_task: None,
+            blame_on: false,
+            blame: None,
+            blame_hover: None,
+            blame_task: None,
             _watch: None,
             _tasks: Vec::new(),
             _subs: Vec::new(),
@@ -421,7 +437,128 @@ impl EditorView {
         }
         self.sync_lsp(text, cx);
         self.schedule_autosave(cx);
+        self.blame_hover = None;
+        self.run_blame(BLAME_DELAY, cx);
         cx.notify();
+    }
+
+    // -----------------------------------------------------------------
+    // Blame
+    // -----------------------------------------------------------------
+
+    fn toggle_blame(&mut self, cx: &mut Context<Self>) {
+        if self.blame_on {
+            self.blame_on = false;
+            self.blame = None;
+            self.blame_hover = None;
+            self.blame_task = None;
+            if let Some(state) = &self.state {
+                state.update(cx, |s, cx| s.set_gutter_labels(None, cx));
+            }
+            cx.notify();
+            return;
+        }
+        let Some(meta) = &self.meta else {
+            return;
+        };
+        let lines = self.state.as_ref().map_or(0, |s| s.read(cx).value().lines().count());
+        let why = match meta.read_only {
+            Some(ReadOnlyReason::Binary | ReadOnlyReason::NotUtf8) => Some("isn't a text file"),
+            Some(ReadOnlyReason::Large) => Some("is too large"),
+            None if lines > crate::blame::MAX_LINES => Some("is too long"),
+            None => None,
+        };
+        if let Some(why) = why {
+            cx.emit(WorkspaceEvent::Toast(format!("No blame: {} {why}.", self.title()).into()));
+            return;
+        }
+        self.blame_on = true;
+        self.run_blame(Duration::ZERO, cx);
+    }
+
+    /// After a git refresh (a commit, a switch): blame again.
+    pub fn git_changed(&mut self, cx: &mut Context<Self>) {
+        self.run_blame(Duration::ZERO, cx);
+    }
+
+    /// Blame the text as it is now, after `delay`; a newer run replaces
+    /// this one.
+    fn run_blame(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let (true, Some(meta)) = (self.blame_on, &self.meta) else {
+            return;
+        };
+        let contents = files::encode_text(&self.text(cx), meta.line_ending, meta.trailing_newline);
+        let (Some(dir), Some(name)) = (self.path.parent(), self.path.file_name()) else {
+            return;
+        };
+        let (dir, name) = (dir.to_path_buf(), name.to_string_lossy().into_owned());
+        let git = model(cx).read(cx).git();
+        self.blame_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let result = cx.background_spawn(async move { git.blame(&dir, &name, &contents) }).await;
+            let _ = this.update(cx, |this, cx| this.blame_done(result, cx));
+        }));
+    }
+
+    fn blame_done(&mut self, result: anyhow::Result<Blame>, cx: &mut Context<Self>) {
+        if !self.blame_on {
+            return;
+        }
+        match result {
+            Ok(blame) => {
+                let uncommitted = Colors::of(cx).muted_foreground.opacity(0.45);
+                let now = anveg_core::time::now_millis() / 1000;
+                let labels = crate::blame::labels(&blame, now, uncommitted);
+                if let Some(state) = &self.state {
+                    state.update(cx, |s, cx| s.set_gutter_labels(Some(labels), cx));
+                }
+                self.blame = Some(blame);
+            }
+            // Turning it on: say why not. Later (a file just deleted,
+            // a repository gone): keep what shows.
+            Err(error) if self.blame.is_none() => {
+                self.blame_on = false;
+                cx.emit(WorkspaceEvent::Toast(crate::blame::error_text(&self.title(), &error).into()));
+            }
+            Err(error) => tracing::debug!(error = %format!("{error:#}"), "blame failed"),
+        }
+        cx.notify();
+    }
+
+    fn blame_line_at(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        self.state.as_ref()?.read(cx).gutter_label_at(position)
+    }
+
+    fn blame_hover_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let line = self
+            .blame_line_at(position, cx)
+            .filter(|&l| self.blame.as_ref().is_some_and(|b| b.line(l).is_some()));
+        let hover = line.map(|l| (l, position));
+        if hover.map(|h| h.0) != self.blame_hover.map(|h| h.0) {
+            self.blame_hover = hover;
+            cx.notify();
+        }
+    }
+
+    /// A click on a blame label: that commit in the file's History.
+    fn blame_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(line) = self.blame_line_at(event.position, cx) else {
+            return;
+        };
+        cx.stop_propagation();
+        let Some(commit) = self.blame.as_ref().and_then(|b| b.line(line)) else {
+            return;
+        };
+        if commit.uncommitted {
+            return;
+        }
+        self.blame_hover = None;
+        cx.emit(WorkspaceEvent::ShowHistoryAt(self.path.clone(), commit.sha.clone()));
     }
 
     // -----------------------------------------------------------------
@@ -630,7 +767,7 @@ impl EditorView {
     /// The right-click menu: Ask Claude…, then the editor's own items.
     fn context_menu(&self) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
         let read_only = self.meta.as_ref().is_none_or(|m| m.read_only.is_some());
-        crate::ask_claude::code_menu(self.state.clone(), !read_only, self.lsp.is_some(), true)
+        crate::ask_claude::code_menu(self.state.clone(), !read_only, self.lsp.is_some(), Some(self.blame_on))
     }
 
     // -----------------------------------------------------------------
@@ -1051,11 +1188,38 @@ impl Render for EditorView {
                     ))
                     .into_any_element()
             } else {
-                Editor::new(state)
+                let editor = Editor::new(state)
                     .bordered(false)
                     .readonly(read_only)
                     .context_menu(self.context_menu())
-                    .h_full()
+                    .h_full();
+                let card = self.blame_hover.and_then(|(line, at)| {
+                    let commit = self.blame.as_ref()?.line(line)?;
+                    Some(gpui_kit::deferred(
+                        gpui_kit::anchored()
+                            .position(gpui_kit::point(at.x + px(12.), at.y + px(14.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(crate::blame::card(commit, c)),
+                    ))
+                });
+                div()
+                    .id("editor-blame")
+                    .size_full()
+                    .when(self.blame_on, |d| {
+                        d.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                            this.blame_hover_at(e.position, cx)
+                        }))
+                        .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.blame_click(e, cx)
+                        }))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if !hovered && this.blame_hover.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
+                    })
+                    .child(editor)
+                    .children(card)
                     .into_any_element()
             }
         } else {
@@ -1088,6 +1252,7 @@ impl Render for EditorView {
             .on_action(cx.listener(|this, _: &ShowFileHistory, _, cx| {
                 cx.emit(WorkspaceEvent::ShowHistory(this.path.clone()))
             }))
+            .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| this.toggle_blame(cx)))
             .on_action(cx.listener(|this, _: &ToggleSoftWrap, window, cx| {
                 this.toggle_soft_wrap(window, cx)
             }))

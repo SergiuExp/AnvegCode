@@ -7,7 +7,7 @@
 //! Every command runs with `GIT_TERMINAL_PROMPT=0`, so git never waits for
 //! a password.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1160,6 +1160,43 @@ impl Git {
         Ok(plan)
     }
 
+    /// Who last changed each line of `rel` as it reads in `contents` (the
+    /// editor's text, saved or not, as it would be written):
+    /// `git blame --porcelain --contents -`.
+    /// Lines the commits don't have come back as not committed. Fails for
+    /// a file git doesn't track, or a repository without commits.
+    pub fn blame(&self, repo: &Path, rel: &str, contents: &[u8]) -> Result<Blame> {
+        let cmd = self
+            .cmd(repo)
+            .args(["--literal-pathspecs", "blame", "--porcelain", "--contents", "-", "--", rel])
+            .stdin(contents.to_vec());
+        let out = process::run(&cmd)?.check()?.stdout_str();
+        let mut blame = parse_blame(&out);
+        // The commits' whole messages, for the hover card: one call.
+        let shas: Vec<&str> = blame
+            .commits
+            .iter()
+            .filter(|c| !c.uncommitted)
+            .map(|c| c.sha.as_str())
+            .collect();
+        if !shas.is_empty() {
+            let cmd = self
+                .cmd(repo)
+                .args(["log", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x00%B"])
+                .stdin(format!("{}\n", shas.join("\n")).into_bytes());
+            if let Ok(out) = process::run(&cmd).and_then(Output::check) {
+                let text = out.stdout_str();
+                let bodies = out_records(&text);
+                for c in &mut blame.commits {
+                    if let Some(body) = bodies.get(c.sha.as_str()) {
+                        c.message = body.trim_end().to_owned();
+                    }
+                }
+            }
+        }
+        Ok(blame)
+    }
+
     /// The content of `path` in commit `sha`, as a checkout would write it
     /// (line endings and other filters applied).
     fn blob_at(&self, repo: &Path, sha: &str, path: &str) -> Result<Vec<u8>> {
@@ -1867,6 +1904,103 @@ pub struct PathChange {
     pub path: String,
     /// The name before, for a rename or copy.
     pub old_path: Option<String>,
+}
+
+/// Who last changed each line of a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Blame {
+    /// Each commit once, in the order first seen.
+    pub commits: Vec<BlameCommit>,
+    /// Each line's commit, as an index into `commits`.
+    pub lines: Vec<usize>,
+}
+
+impl Blame {
+    pub fn line(&self, line: usize) -> Option<&BlameCommit> {
+        self.commits.get(*self.lines.get(line)?)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlameCommit {
+    pub sha: String,
+    pub author: String,
+    /// Author time, Unix seconds.
+    pub time: i64,
+    pub summary: String,
+    /// The whole message (the summary until it's read).
+    pub message: String,
+    /// Lines changed in the editor or the working tree.
+    pub uncommitted: bool,
+}
+
+impl BlameCommit {
+    pub fn short(&self) -> &str {
+        self.sha.get(..7).unwrap_or(&self.sha)
+    }
+}
+
+/// Parses `git blame --porcelain`: a header line `sha orig final [count]`
+/// for each line, the commit's fields the first time it's seen, then the
+/// line itself after a tab.
+pub fn parse_blame(text: &str) -> Blame {
+    let mut blame = Blame::default();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut current: Option<usize> = None;
+    for line in text.lines() {
+        if line.starts_with('\t') {
+            if let Some(ix) = current {
+                blame.lines.push(ix);
+            }
+            continue;
+        }
+        let Some(ix) = current else {
+            current = blame_header(line, &mut blame, &mut index);
+            continue;
+        };
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let header_sha = key.len() == 40 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        if header_sha {
+            current = blame_header(line, &mut blame, &mut index);
+            continue;
+        }
+        let Some(c) = blame.commits.get_mut(ix) else { continue };
+        match key {
+            "author" => c.author = value.to_owned(),
+            "author-time" => c.time = value.parse().unwrap_or(0),
+            "summary" => {
+                c.summary = value.to_owned();
+                c.message = value.to_owned();
+            }
+            _ => {}
+        }
+    }
+    blame
+}
+
+fn blame_header(line: &str, blame: &mut Blame, index: &mut HashMap<String, usize>) -> Option<usize> {
+    let sha = line.split(' ').next().filter(|s| s.len() == 40)?;
+    if let Some(&ix) = index.get(sha) {
+        return Some(ix);
+    }
+    blame.commits.push(BlameCommit {
+        sha: sha.to_owned(),
+        uncommitted: sha.bytes().all(|b| b == b'0'),
+        ..BlameCommit::default()
+    });
+    let ix = blame.commits.len() - 1;
+    index.insert(sha.to_owned(), ix);
+    Some(ix)
+}
+
+/// `%x1e%H%x00%B` records, by sha.
+fn out_records(text: &str) -> HashMap<&str, &str> {
+    text.split('\x1e')
+        .filter_map(|r| {
+            let (sha, body) = r.split_once('\0')?;
+            Some((sha.trim(), body))
+        })
+        .collect()
 }
 
 /// A commit in a file's or folder's history.
@@ -2653,6 +2787,32 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         // One commit's diff, limited to the file under both its names.
         let diff = git.commit_diff_paths(&dir, &log[0].commit.sha, &["d/b.txt".into()])?;
         assert!(diff.contains("+c") && !diff.contains("new.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn blame_reads_the_editors_text() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "printf 'one\\ntwo\\n' > a.txt && git add . && git commit -qm first \
+             && printf 'one\\ntwo\\nthree\\n' > a.txt && git commit -qam 'second' -m 'More words.'",
+        )?;
+        let blame = git.blame(&dir, "a.txt", b"one\nchanged\nthree\nnew\n")?;
+        assert_eq!(blame.lines.len(), 4);
+        let summaries: Vec<&str> = (0..4)
+            .map(|l| blame.line(l).map_or("", |c| if c.uncommitted { "-" } else { c.summary.as_str() }))
+            .collect();
+        assert_eq!(summaries, ["first", "-", "second", "-"]);
+        let second = blame.line(2).context("line 3")?;
+        assert_eq!(second.author, "T");
+        assert!(second.time > 0);
+        assert_eq!(second.message, "second\n\nMore words.");
+        assert_eq!(second.short().len(), 7);
+        // A file git doesn't track has no blame.
+        std::fs::write(dir.join("new.txt"), "x\n")?;
+        assert!(git.blame(&dir, "new.txt", b"x\n").is_err());
         Ok(())
     }
 

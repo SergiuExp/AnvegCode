@@ -55,6 +55,7 @@ actions!(
         FormatDocument,
         AskClaudeAboutSelection,
         ShowFileHistory,
+        ToggleBlame,
         ToggleSoftWrap,
         CloseTab,
         ShowSessions,

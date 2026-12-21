@@ -539,6 +539,7 @@ impl ProjectWindow {
                     d.update(cx, |d, cx| d.reload(window, cx))
                 }
                 Some(DocView::SplitDiff(d)) => d.update(cx, |d, cx| d.load(window, cx)),
+                Some(DocView::Editor(e)) => e.update(cx, |e, cx| e.git_changed(cx)),
                 _ => {}
             }
         }
@@ -586,7 +587,8 @@ impl ProjectWindow {
             WorkspaceEvent::GitActivity(entry) => {
                 self.git_store.update(cx, |s, cx| s.add_activity(*entry, cx))
             }
-            WorkspaceEvent::ShowHistory(path) => self.show_history(&path, window, cx),
+            WorkspaceEvent::ShowHistory(path) => self.show_history(&path, None, window, cx),
+            WorkspaceEvent::ShowHistoryAt(path, sha) => self.show_history(&path, Some(sha), window, cx),
             WorkspaceEvent::GetRevision(request) => self.get_revision(*request, window, cx),
         }
     }
@@ -604,7 +606,13 @@ impl ProjectWindow {
 
     /// Show History of a file or folder: a tab listing the commits that
     /// changed it, in the innermost repository it is in.
-    pub fn show_history(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_history(
+        &mut self,
+        path: &std::path::Path,
+        sha: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let repo = self
             .git_store
             .read(cx)
@@ -621,7 +629,14 @@ impl ProjectWindow {
         let rel = path.strip_prefix(&repo).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         let rel = if rel.is_empty() { ".".to_owned() } else { rel };
         let folder = rel == "." || path.is_dir();
-        self.open_doc(DocKey::History { repo, path: rel, folder }, window, cx);
+        let key = DocKey::History { repo, path: rel, folder };
+        self.open_doc(key.clone(), window, cx);
+        if let Some(sha) = sha
+            && let Some(i) = self.doc_index(&key)
+            && let Some(DocView::History(h)) = &self.docs[i].view
+        {
+            h.update(cx, |h, cx| h.select_sha(sha, window, cx));
+        }
     }
 
     /// Carry out a confirmed Get: save the open editors (so no autosave

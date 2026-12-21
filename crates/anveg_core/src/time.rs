@@ -74,7 +74,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// "just now", "5 min ago", "1 hr ago", "yesterday", "4 days ago",
-/// "3 wk ago", "5 mo ago": short, but words rather than single letters.
+/// "3 wk ago", "5 mo ago", "2 yr ago": short, but words rather than
+/// single letters.
 pub fn relative(then_millis: i64, now: i64) -> String {
     let secs = ((now - then_millis) / 1000).max(0);
     let plural = |n: i64, one: &str, many: &str| {
@@ -87,7 +88,8 @@ pub fn relative(then_millis: i64, now: i64) -> String {
         86_400..=172_799 => "yesterday".to_owned(),
         172_800..=1_209_599 => plural(secs / 86_400, "day", "days"),
         1_209_600..=5_183_999 => format!("{} wk ago", secs / 604_800),
-        _ => format!("{} mo ago", secs / 2_592_000),
+        5_184_000..=31_535_999 => format!("{} mo ago", secs / 2_592_000),
+        _ => format!("{} yr ago", secs / 31_536_000),
     }
 }
 
@@ -108,6 +110,19 @@ pub fn reset_label(resets_at: i64, now: i64, tz: &jiff::tz::TimeZone) -> String 
     } else {
         at.strftime("%b %-d").to_string()
     }
+}
+
+/// `Mar 3, 2026 at 4:05pm` in `tz` (`secs` in Unix seconds).
+pub fn date_time_label(secs: i64, tz: &jiff::tz::TimeZone) -> String {
+    match jiff::Timestamp::from_second(secs) {
+        Ok(at) => at.to_zoned_datetime(tz.clone()).strftime("%b %-d, %Y at %-I:%M%P").to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// [`date_time_label`] in the Mac's time zone.
+pub fn local_date_time_label(secs: i64) -> String {
+    date_time_label(secs, &jiff::tz::TimeZone::system())
 }
 
 /// [`reset_label`] in the Mac's time zone.
@@ -208,7 +223,14 @@ mod tests {
         assert_eq!(relative(now - 2 * 86_400_000, now), "2 days ago");
         assert_eq!(relative(now - 21 * 86_400_000, now), "3 wk ago");
         assert_eq!(relative(now - 90 * 86_400_000, now), "3 mo ago");
+        assert_eq!(relative(now - 400 * 86_400_000, now), "1 yr ago");
         assert_eq!(relative(now + 5_000, now), "just now");
+    }
+
+    #[test]
+    fn date_time_labels() {
+        let utc = jiff::tz::TimeZone::UTC;
+        assert_eq!(date_time_label(1_795_460_045, &utc), "Nov 23, 2026 at 6:54pm");
     }
 
     #[test]

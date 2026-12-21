@@ -45,6 +45,8 @@ pub enum WorkspaceEvent {
     GitActivity(Box<anveg_core::git_activity::Entry>),
     /// Show History of a file or folder.
     ShowHistory(PathBuf),
+    /// Show History of a file with this commit selected (from blame).
+    ShowHistoryAt(PathBuf, String),
     /// Get a file or folder from an older commit (already confirmed).
     GetRevision(Box<crate::history_view::GetRevision>),
 }

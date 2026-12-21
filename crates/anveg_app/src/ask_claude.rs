@@ -130,7 +130,7 @@ pub fn code_menu(
     state: Option<Entity<gpui_kit::component::input::EditorState>>,
     editable: bool,
     lsp: bool,
-    history: bool,
+    blame: Option<bool>,
 ) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
     use gpui_kit::base::input::{Copy, Cut, GoToDefinition, Paste, SelectAll, ToggleCodeActions};
     move |menu, _, cx| {
@@ -152,8 +152,13 @@ pub fn code_menu(
             .menu_with_disabled("Paste", !editable, Box::new(Paste))
             .separator()
             .menu("Select All", Box::new(SelectAll));
-        if history {
-            menu = menu.separator().menu("Show History", Box::new(crate::actions::ShowFileHistory));
+        // A file's own tab (not a diff side): History and Blame, which
+        // says whether it is showing.
+        if let Some(shown) = blame {
+            menu = menu
+                .separator()
+                .menu("Show History", Box::new(crate::actions::ShowFileHistory))
+                .menu(if shown { "Hide Blame" } else { "Show Blame" }, Box::new(crate::actions::ToggleBlame));
         }
         menu
     }

@@ -1,6 +1,6 @@
 # gpui-base 0.8.1, patched for Anveg Code
 
-This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the three fixes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
+This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the four changes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
 
 ## The changes
 
@@ -36,6 +36,16 @@ When only the viewport's top edge moved since the last frame (same bottom, left 
 
 Test: `a_bar_above_the_editor_leaves_the_text_in_place` in `src/input/base/element.rs`, scrolled to the top and part way down. It fails without the patch. All 1497 tests in the crate pass with the three patches.
 
+### 4. Labels in the line-number gutter (git blame)
+
+The editor's gutter had room for line numbers and fold icons only. The app's blame view needs a short text (author and age) and a thin coloured bar before each line number.
+
+- `src/input/base/state.rs`: new `GutterLabels { width, lines }` and `GutterLabel { text, bar }` (exported from `gpui_base::input`), and on the editor state `set_gutter_labels`, `gutter_labels` and `gutter_label_at(position)`, which gives the buffer line whose label is under the mouse, from where the labels were last painted.
+- `src/input/base/layout.rs`: `LastLayout::gutter_label_width`.
+- `src/input/base/element.rs`: `layout_gutter_labels` measures the column (`width` + 1 characters of the editor font, plus an 8 px inset) and adds it to the gutter's width. Prepaint shapes each visible line's label with the line number's colour (so the current line's is brighter). Paint draws the bar at the gutter's left edge, the label clipped to its column, then the number after it, and records each line's label rectangle for `gutter_label_at`. A soft-wrapped line has its label on its first row; folded lines have none. Without labels, or with line numbers off, nothing changes.
+
+The patched code is marked "Anveg patch". Test: `gutter_labels_widen_the_gutter_and_hit_by_line` in `src/input/base/element.rs`. All 1498 tests in the crate pass with the four patches.
+
 ## Removing it
 
 gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
@@ -44,4 +54,5 @@ gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats ea
 3. remove the row from `THIRD_PARTY.md`;
 4. check that dragging over the first word of a wrapped row in the Markdown preview still selects its first letter;
 5. check that typing a word slowly into a file's Find bar (⌘F) keeps every letter;
-6. check that opening and closing the Find bar in a scrolled file leaves the text where it is.
+6. check that opening and closing the Find bar in a scrolled file leaves the text where it is;
+7. the app's blame (right-click in a file ▸ Show Blame) needs `set_gutter_labels` and `gutter_label_at` or an equivalent; keep this patch, or move blame to the new version's own gutter API if it has one.

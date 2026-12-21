@@ -67,6 +67,8 @@ pub struct HistoryView {
     /// HEAD when the list was loaded: a refresh reloads only once it moves.
     head: Option<String>,
     busy: bool,
+    /// A commit to select once the list is loaded (from blame).
+    wanted: Option<String>,
     scroll: UniformListScrollHandle,
     menu: Entity<MenuState>,
     focus: FocusHandle,
@@ -105,6 +107,7 @@ impl HistoryView {
             error: None,
             head,
             busy: false,
+            wanted: None,
             scroll: UniformListScrollHandle::new(),
             menu,
             focus: cx.focus_handle(),
@@ -135,6 +138,23 @@ impl HistoryView {
         }
     }
 
+    /// Select commit `sha`: now, or once the list has loaded.
+    pub fn select_sha(&mut self, sha: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            self.wanted = Some(sha);
+            return;
+        }
+        match self.commits.iter().position(|c| c.commit.sha == sha) {
+            Some(i) => self.select(i, window, cx),
+            None => {
+                let short = sha.get(..7).unwrap_or(&sha);
+                cx.emit(WorkspaceEvent::Toast(
+                    format!("Commit {short} is not in the first {LIMIT} commits of this history.").into(),
+                ));
+            }
+        }
+    }
+
     /// The diff layout setting changed.
     pub fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
         if let Some(d) = &self.diff {
@@ -156,6 +176,15 @@ impl HistoryView {
                         let shown = this.selected_commit().map(|c| c.commit.sha.clone());
                         this.commits = commits;
                         let keep = shown.and_then(|sha| this.commits.iter().position(|c| c.commit.sha == sha));
+                        if let Some(sha) = this.wanted.take() {
+                            // Loaded now: the list isn't, so this selects.
+                            this.loading = false;
+                            this.select_sha(sha, window, cx);
+                            if this.selected.is_some() {
+                                cx.notify();
+                                return;
+                            }
+                        }
                         match keep {
                             // The same commit: keep its diff as it is.
                             Some(i) => this.selected = Some(i),
