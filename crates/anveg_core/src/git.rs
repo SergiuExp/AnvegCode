@@ -1022,6 +1022,151 @@ impl Git {
         Ok(parse_log(&out))
     }
 
+    /// The commits that changed `rel` (a file, a folder, or "." for the
+    /// whole repository), newest first, with what each changed under it.
+    /// A file's history follows renames (`--follow`); a folder's lists the
+    /// commits that changed anything inside it under its current name.
+    /// Merges count with what they changed against their first parent.
+    pub fn path_log(&self, repo: &Path, rel: &str, file: bool, limit: usize) -> Result<Vec<PathCommit>> {
+        if !self.has_head(repo) {
+            return Ok(Vec::new());
+        }
+        let n = limit.to_string();
+        let mut args = vec![
+            "--literal-pathspecs",
+            "log",
+            "-n",
+            &n,
+            "--format=%x1e%H%x00%h%x00%an%x00%at%x00%s",
+            "--name-status",
+            "-z",
+            "--diff-merges=first-parent",
+        ];
+        if file {
+            args.extend(["--follow", "-M"]);
+        }
+        args.extend(["--", rel]);
+        Ok(parse_path_log(&self.read_ok(repo, &args)?))
+    }
+
+    /// The patch commit `sha` made to `paths` (a file's path then, and its
+    /// old name when the commit renamed it; or a folder).
+    pub fn commit_diff_paths(&self, repo: &Path, sha: &str, paths: &[String]) -> Result<String> {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "show",
+            "--format=",
+            "--no-ext-diff",
+            "--no-color",
+            "-m",
+            "--first-parent",
+            "-M",
+            sha,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        self.read_ok(repo, &args)
+    }
+
+    /// What getting `rel` as it was in commit `sha` would change on disk.
+    /// `from` is the file's path in that commit when it had another name
+    /// (a file's history across a rename); then its content is compared
+    /// with the file at `rel`.
+    pub fn revision_plan(&self, repo: &Path, sha: &str, rel: &str, from: Option<&str>) -> Result<RevisionPlan> {
+        let mut plan = RevisionPlan::default();
+        if let Some(from) = from.filter(|f| *f != rel) {
+            let then = self.blob_at(repo, sha, from)?;
+            match std::fs::read(repo.join(rel)) {
+                Ok(now) if now == then => {}
+                Ok(_) => plan.overwrite.push(rel.to_owned()),
+                Err(_) => plan.create.push(rel.to_owned()),
+            }
+            return Ok(plan);
+        }
+        let out = self.read_ok(
+            repo,
+            &["--literal-pathspecs", "diff", "--name-status", "--no-renames", "-z", sha, "--", rel],
+        )?;
+        let mut fields = out.split('\0').filter(|f| !f.is_empty());
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            let on_disk = repo.join(path).symlink_metadata().is_ok();
+            let list = match (status.chars().next(), on_disk) {
+                // Not in that commit: it goes.
+                (Some('A'), true) => &mut plan.remove,
+                (Some('A'), false) => continue,
+                // In that commit but not in the index, yet on disk (put
+                // back by an earlier Get, or never added): only when it
+                // differs.
+                (Some('D'), true) => {
+                    if std::fs::read(repo.join(path)).is_ok_and(|now| {
+                        self.blob_at(repo, sha, path).is_ok_and(|then| then == now)
+                    }) {
+                        continue;
+                    }
+                    &mut plan.overwrite
+                }
+                (_, true) => &mut plan.overwrite,
+                (_, false) => &mut plan.create,
+            };
+            list.push(path.to_owned());
+        }
+        Ok(plan)
+    }
+
+    /// Put `rel` on disk as it was in commit `sha` (see
+    /// [`Self::revision_plan`]), touching nothing in git: the index, the
+    /// branch and the history stay as they are, so the result shows as
+    /// changes to commit or roll back. Files not in git are left alone.
+    /// With `backup`, every file overwritten or removed is copied to the
+    /// Trash first. Returns what was done.
+    pub fn get_revision(
+        &self,
+        repo: &Path,
+        sha: &str,
+        rel: &str,
+        from: Option<&str>,
+        backup: bool,
+    ) -> Result<RevisionPlan> {
+        let plan = self.revision_plan(repo, sha, rel, from)?;
+        if plan.is_empty() {
+            return Ok(plan);
+        }
+        if backup {
+            let touched: Vec<&str> = plan.overwrite.iter().chain(&plan.remove).map(String::as_str).collect();
+            let short = &sha[..sha.len().min(7)];
+            let name = match rel {
+                "." => repo
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "repository".into()),
+                rel => rel.rsplit('/').next().unwrap_or(rel).to_owned(),
+            };
+            copy_files_to_trash(repo, &touched, &format!("Before getting {name} from {short}"))?;
+        }
+        match from.filter(|f| *f != rel) {
+            Some(from) => {
+                let bytes = self.blob_at(repo, sha, from)?;
+                let dst = repo.join(rel);
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
+                }
+                std::fs::write(&dst, bytes).with_context(|| format!("could not write {}", dst.display()))?;
+            }
+            None => {
+                let source = format!("--source={sha}");
+                self.with_pathspecs(repo, &["restore", &source, "--worktree"], &[rel])?;
+            }
+        }
+        Ok(plan)
+    }
+
+    /// The content of `path` in commit `sha`, as a checkout would write it
+    /// (line endings and other filters applied).
+    fn blob_at(&self, repo: &Path, sha: &str, path: &str) -> Result<Vec<u8>> {
+        let spec = format!("{sha}:{path}");
+        Ok(self.read(repo, &["cat-file", "--filters", &spec])?.check()?.stdout)
+    }
+
     pub fn stashes(&self, repo: &Path) -> Result<Vec<Stash>> {
         let out = self.read_ok(repo, &["stash", "list", "--format=%gd%x00%gs%x00%ct"])?;
         Ok(parse_stashes(&out))
@@ -1714,6 +1859,89 @@ pub fn parse_log(text: &str) -> Vec<Commit> {
         .collect()
 }
 
+/// One file a commit changed, as `git log --name-status` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathChange {
+    /// `A`, `M`, `D`, `R`, `C`, `T`.
+    pub status: char,
+    pub path: String,
+    /// The name before, for a rename or copy.
+    pub old_path: Option<String>,
+}
+
+/// A commit in a file's or folder's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathCommit {
+    pub commit: Commit,
+    /// What it changed under the path (for a file: that file).
+    pub changes: Vec<PathChange>,
+}
+
+impl PathCommit {
+    /// For a file's history: the file as this commit left it.
+    pub fn file(&self) -> Option<&PathChange> {
+        self.changes.last()
+    }
+}
+
+pub fn parse_path_log(text: &str) -> Vec<PathCommit> {
+    text.split('\x1e')
+        .filter_map(|r| {
+            let mut f = r.split('\0');
+            let commit = Commit {
+                sha: f.next()?.trim().to_owned(),
+                short: f.next()?.to_owned(),
+                author: f.next()?.to_owned(),
+                time: f.next()?.parse().unwrap_or(0),
+                subject: f.next()?.to_owned(),
+            };
+            if commit.sha.is_empty() {
+                return None;
+            }
+            let mut changes = Vec::new();
+            let mut rest = f.map(|t| t.trim_start_matches('\n')).filter(|t| !t.is_empty());
+            while let Some(status) = rest.next() {
+                let letter = status.chars().next().unwrap_or('M');
+                let first = rest.next();
+                let change = if matches!(letter, 'R' | 'C') {
+                    let (old, new) = (first, rest.next());
+                    new.map(|new| PathChange {
+                        status: letter,
+                        path: new.to_owned(),
+                        old_path: old.map(str::to_owned),
+                    })
+                } else {
+                    first.map(|path| PathChange { status: letter, path: path.to_owned(), old_path: None })
+                };
+                changes.extend(change);
+            }
+            Some(PathCommit { commit, changes })
+        })
+        .collect()
+}
+
+/// What getting a path from an older commit changes on disk (paths
+/// relative to the repository).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RevisionPlan {
+    /// Files on disk that get that commit's content.
+    pub overwrite: Vec<String>,
+    /// Files in that commit that are not on disk now.
+    pub create: Vec<String>,
+    /// Files in git now that were not in that commit.
+    pub remove: Vec<String>,
+}
+
+impl RevisionPlan {
+    pub fn is_empty(&self) -> bool {
+        self.overwrite.is_empty() && self.create.is_empty() && self.remove.is_empty()
+    }
+
+    pub fn files(&self) -> usize {
+        self.overwrite.len() + self.create.len() + self.remove.len()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stash {
     /// `stash@{0}`.
@@ -2396,6 +2624,84 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         assert_eq!(s.entries[2].section, Section::Conflicts);
         assert_eq!(s.entries[3].change, Change::Untracked);
         assert_eq!(s.file_change("conflict.rs"), Some(Change::Conflicted));
+    }
+
+    #[test]
+    fn a_files_history_follows_renames() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "mkdir d && echo a > d/a.txt && echo o > other.txt && git add . && git commit -qm first \
+             && echo b >> d/a.txt && git commit -qam second && echo o2 >> other.txt && git commit -qam unrelated \
+             && git mv d/a.txt d/b.txt && git commit -qm rename \
+             && echo c >> d/b.txt && echo x > d/new.txt && git add . && git commit -qm fourth",
+        )?;
+        let log = git.path_log(&dir, "d/b.txt", true, 100)?;
+        let subjects: Vec<&str> = log.iter().map(|c| c.commit.subject.as_str()).collect();
+        assert_eq!(subjects, ["fourth", "rename", "second", "first"]);
+        let renamed = log[1].file().context("the rename commit lists the file")?;
+        assert_eq!((renamed.status, renamed.path.as_str()), ('R', "d/b.txt"));
+        assert_eq!(renamed.old_path.as_deref(), Some("d/a.txt"));
+        assert_eq!(log[3].file().map(|c| c.path.as_str()), Some("d/a.txt"));
+        // A folder: every commit under it, with what each changed there.
+        let log = git.path_log(&dir, "d", false, 100)?;
+        let subjects: Vec<&str> = log.iter().map(|c| c.commit.subject.as_str()).collect();
+        assert_eq!(subjects, ["fourth", "rename", "second", "first"]);
+        assert_eq!(log[0].changes.len(), 2);
+        assert_eq!(git.path_log(&dir, ".", false, 100)?.len(), 5);
+        // One commit's diff, limited to the file under both its names.
+        let diff = git.commit_diff_paths(&dir, &log[0].commit.sha, &["d/b.txt".into()])?;
+        assert!(diff.contains("+c") && !diff.contains("new.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn getting_a_revision_changes_files_but_not_git() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "mkdir d && echo a > d/a.txt && echo k > d/keep.txt && git add . && git commit -qm first \
+             && echo b >> d/a.txt && git mv d/keep.txt d/moved.txt && echo n > d/new.txt && git add . && git commit -qm second \
+             && echo staged >> d/a.txt && git add d/a.txt && echo u > d/untracked.txt",
+        )?;
+        let first = git.read_ok(&dir, &["rev-list", "--max-parents=0", "HEAD"])?.trim().to_owned();
+        let index_before = git.read_ok(&dir, &["diff", "--cached", "--name-status"])?;
+        let plan = git.revision_plan(&dir, &first, "d", None)?;
+        assert_eq!(plan.overwrite, ["d/a.txt"]);
+        assert_eq!(plan.create, ["d/keep.txt"]);
+        assert_eq!(plan.remove, ["d/moved.txt", "d/new.txt"]);
+        let done = git.get_revision(&dir, &first, "d", None, false)?;
+        assert_eq!(done, plan);
+        assert_eq!(std::fs::read_to_string(dir.join("d/a.txt"))?, "a\n");
+        assert!(dir.join("d/keep.txt").exists());
+        assert!(!dir.join("d/new.txt").exists() && !dir.join("d/moved.txt").exists());
+        // Files not in git stay; the index is as it was.
+        assert!(dir.join("d/untracked.txt").exists());
+        assert_eq!(git.read_ok(&dir, &["diff", "--cached", "--name-status"])?, index_before);
+        assert_eq!(git.read_ok(&dir, &["log", "--format=%s", "-1"])?.trim(), "second");
+        // Getting it again changes nothing.
+        assert!(git.revision_plan(&dir, &first, "d", None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn getting_a_file_from_before_a_rename_writes_the_current_name() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(
+            &dir,
+            "echo old > a.txt && git add . && git commit -qm first \
+             && git mv a.txt b.txt && echo new > b.txt && git commit -qam second",
+        )?;
+        let first = git.read_ok(&dir, &["rev-list", "--max-parents=0", "HEAD"])?.trim().to_owned();
+        let plan = git.get_revision(&dir, &first, "b.txt", Some("a.txt"), false)?;
+        assert_eq!(plan.overwrite, ["b.txt"]);
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt"))?, "old\n");
+        assert!(!dir.join("a.txt").exists());
+        assert!(git.revision_plan(&dir, &first, "b.txt", Some("a.txt"))?.is_empty());
+        Ok(())
     }
 
     #[test]

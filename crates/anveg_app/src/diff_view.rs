@@ -50,6 +50,12 @@ pub enum DiffSource {
     },
     /// A ready patch (pull requests).
     Text(String),
+    /// What one commit changed under some paths (Show History).
+    CommitPaths {
+        repo: PathBuf,
+        sha: String,
+        paths: Vec<String>,
+    },
     /// Between two commits (the Git activity log).
     Range {
         repo: PathBuf,
@@ -118,7 +124,9 @@ impl DiffView {
                     DiffKind::Untracked => format!("{name} (new)"),
                 }
             }
-            DiffSource::Commit { sha, .. } => format!("Commit {}", &sha[..sha.len().min(8)]),
+            DiffSource::Commit { sha, .. } | DiffSource::CommitPaths { sha, .. } => {
+                format!("Commit {}", &sha[..sha.len().min(8)])
+            }
             DiffSource::Compare { relative, .. } => format!("{relative} ↔ disk"),
             DiffSource::Text(_) => "Diff".into(),
             DiffSource::Range { title, .. } => title.clone(),
@@ -136,6 +144,9 @@ impl DiffView {
                 }
                 DiffSource::Commit { repo, sha } => {
                     git.commit_diff(&repo, &sha).map_err(|e| format!("{e:#}"))
+                }
+                DiffSource::CommitPaths { repo, sha, paths } => {
+                    git.commit_diff_paths(&repo, &sha, &paths).map_err(|e| format!("{e:#}"))
                 }
                 DiffSource::Compare {
                     path,
@@ -373,6 +384,7 @@ impl DiffView {
         let path = match &self.source {
             DiffSource::GitFile { repo, .. }
             | DiffSource::Commit { repo, .. }
+            | DiffSource::CommitPaths { repo, .. }
             | DiffSource::Range { repo, .. } => {
                 repo.join(position.path().as_ref())
             }

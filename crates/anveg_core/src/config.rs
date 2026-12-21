@@ -509,6 +509,13 @@ pub enum DocKey {
     Compare {
         path: PathBuf,
     },
+    /// Show History: the commits that changed a file or a folder.
+    History {
+        repo: PathBuf,
+        /// Relative to `repo`; "." for the whole repository.
+        path: String,
+        folder: bool,
+    },
 }
 
 impl DocKey {

@@ -130,6 +130,7 @@ pub fn code_menu(
     state: Option<Entity<gpui_kit::component::input::EditorState>>,
     editable: bool,
     lsp: bool,
+    history: bool,
 ) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
     use gpui_kit::base::input::{Copy, Cut, GoToDefinition, Paste, SelectAll, ToggleCodeActions};
     move |menu, _, cx| {
@@ -145,11 +146,16 @@ pub fn code_menu(
                 .menu_with_disabled("Show Code Actions", !editable, Box::new(ToggleCodeActions))
                 .separator();
         }
-        menu.menu_with_disabled("Cut", !editable || !selected, Box::new(Cut))
+        menu = menu
+            .menu_with_disabled("Cut", !editable || !selected, Box::new(Cut))
             .menu_with_disabled("Copy", !selected, Box::new(Copy))
             .menu_with_disabled("Paste", !editable, Box::new(Paste))
             .separator()
-            .menu("Select All", Box::new(SelectAll))
+            .menu("Select All", Box::new(SelectAll));
+        if history {
+            menu = menu.separator().menu("Show History", Box::new(crate::actions::ShowFileHistory));
+        }
+        menu
     }
 }
 

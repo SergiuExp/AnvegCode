@@ -748,7 +748,7 @@ impl SplitDiffView {
                 Editor::new(state)
                     .bordered(false)
                     .readonly(read_only)
-                    .context_menu(crate::ask_claude::code_menu(Some(state.clone()), !read_only, false))
+                    .context_menu(crate::ask_claude::code_menu(Some(state.clone()), !read_only, false, false))
                     .h_full(),
             )
             .child(

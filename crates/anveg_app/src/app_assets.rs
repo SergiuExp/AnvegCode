@@ -77,6 +77,12 @@ gpui_kit::assets::icon_assets!(
         Trash,
         // A terminal's right-click menu (Copy is in the default set).
         ClipboardPaste,
+        // Show History and its commits' menu.
+        FileClock,
+        FolderClock,
+        ArchiveRestore,
+        GitCommitHorizontal,
+        Hash,
         // A session's right-click menu, and New Session in Worktree.
         MessageCircle,
         Columns2,

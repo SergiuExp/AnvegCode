@@ -54,6 +54,7 @@ actions!(
         GoToLine,
         FormatDocument,
         AskClaudeAboutSelection,
+        ShowFileHistory,
         ToggleSoftWrap,
         CloseTab,
         ShowSessions,

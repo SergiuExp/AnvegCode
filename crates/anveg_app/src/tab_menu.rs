@@ -41,6 +41,8 @@ pub fn doc_icon(key: &DocKey) -> IconName {
             crate::file_icons::file_icon(&path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
         }
         key if is_diff(key) => IconName::FileDiff,
+        DocKey::History { folder: true, .. } => IconName::FolderClock,
+        DocKey::History { .. } => IconName::FileClock,
         _ => IconName::FileText,
     }
 }
@@ -118,7 +120,25 @@ impl ProjectWindow {
                 },
             ))
         };
-        vec![
+        // A file's tab, or its diff's: its history.
+        let file = match key {
+            DocKey::File { path } => Some(path.clone()),
+            DocKey::GitDiff { repo, path, .. } | DocKey::Merge { repo, path } => Some(repo.join(path)),
+            _ => None,
+        };
+        let mut entries = Vec::new();
+        if let Some(path) = file {
+            let weak = this.downgrade();
+            entries.push(MenuEntry::Item(
+                CnMenuItem::new("tab-history", "Show History").icon(IconName::FileClock).on_select(
+                    move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.show_history(&path, window, cx));
+                    },
+                ),
+            ));
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend([
             item("tab-close", "Close", IconName::Close, Which::This, true),
             item("tab-close-others", "Close Other Tabs", IconName::SquareX, Which::Others, n > 1),
             MenuEntry::Separator,
@@ -127,7 +147,8 @@ impl ProjectWindow {
             MenuEntry::Separator,
             item("tab-close-diffs", "Close All Diff Tabs", IconName::FileDiff, Which::Diffs, keys.iter().any(is_diff)),
             item("tab-close-all", "Close All Tabs", IconName::CopyX, Which::All, true),
-        ]
+        ]);
+        entries
     }
 
     /// Close the tabs `which` picks around the tab of `key`. If the tab

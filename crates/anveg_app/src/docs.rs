@@ -17,6 +17,7 @@ use crate::commands_view::CommandsView;
 use crate::publish_view::PublishView;
 use crate::session_buttons_view::SessionButtonsView;
 use crate::diff_view::{DiffSource, DiffView};
+use crate::history_view::HistoryView;
 use crate::merge_view::MergeView;
 use crate::split_diff_view::SplitDiffView;
 use crate::editor_view::EditorView;
@@ -41,6 +42,7 @@ pub enum DocView {
     Publish(Entity<PublishView>),
     Activity(Entity<ActivityView>),
     SessionButtons(Entity<SessionButtonsView>),
+    History(Entity<HistoryView>),
 }
 
 impl DocView {
@@ -79,6 +81,7 @@ impl DocView {
             Self::Publish(v) => v.read(cx).focus_handle(cx),
             Self::Activity(v) => v.read(cx).focus_handle(cx),
             Self::SessionButtons(v) => v.read(cx).focus_handle(cx),
+            Self::History(v) => v.read(cx).focus_handle(cx),
         }
     }
 
@@ -97,6 +100,7 @@ impl DocView {
             Self::Publish(v) => v.clone().into_any_element(),
             Self::Activity(v) => v.clone().into_any_element(),
             Self::SessionButtons(v) => v.clone().into_any_element(),
+            Self::History(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -179,6 +183,9 @@ pub fn key_title(key: &DocKey) -> String {
         DocKey::Compare { path } => format!("{} ↔ disk", file_name(path)),
         DocKey::Merge { path, .. } => {
             format!("{} (merge)", path.rsplit('/').next().unwrap_or(path))
+        }
+        DocKey::History { repo, path, .. } => {
+            format!("History: {}", crate::history_view::name_of(repo, path))
         }
     }
 }
@@ -352,6 +359,11 @@ impl ProjectWindow {
                 let repo = repo.clone();
                 DocView::CreatePr(cx.new(|cx| CreatePrView::new(repo, window, cx)))
             }
+            DocKey::History { repo, path, folder } => {
+                let (repo, path, folder) = (repo.clone(), path.clone(), *folder);
+                let head = self.repo_head(&repo, cx);
+                DocView::History(cx.new(|cx| HistoryView::new(repo, path, folder, head, window, cx)))
+            }
         };
         let sub = match &view {
             DocView::Editor(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
@@ -367,6 +379,7 @@ impl ProjectWindow {
             DocView::Publish(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::Activity(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
             DocView::SessionButtons(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
+            DocView::History(v) => cx.subscribe_in(v, window, Self::on_workspace_event),
         };
         if let Some(doc) = self.docs.get_mut(i) {
             doc.view = Some(view);
@@ -494,7 +507,7 @@ impl ProjectWindow {
             .update(cx, |m, cx| m.update_settings(cx, |s| s.diff_split = split));
         for i in 0..self.docs.len() {
             let rebuild = matches!(self.docs[i].key, DocKey::GitDiff { .. })
-                || matches!(&self.docs[i].view, Some(DocView::Diff(_)));
+                || matches!(&self.docs[i].view, Some(DocView::Diff(_) | DocView::History(_)));
             if !rebuild || self.docs[i].view.is_none() {
                 continue;
             }
@@ -503,6 +516,7 @@ impl ProjectWindow {
                 Some(DocView::Diff(d)) if !matches!(self.docs[i].key, DocKey::GitDiff { .. }) => {
                     d.update(cx, |d, cx| d.set_split(split, cx));
                 }
+                Some(DocView::History(h)) => h.update(cx, |h, cx| h.set_split(split, cx)),
                 _ => {
                     self.docs[i].view = None;
                     self.docs[i]._sub = None;
@@ -517,6 +531,10 @@ impl ProjectWindow {
     pub fn reload_git_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for doc in &self.docs {
             match &doc.view {
+                Some(DocView::History(h)) => {
+                    let head = self.repo_head(h.read(cx).repo(), cx);
+                    h.update(cx, |h, cx| h.head_changed(head, window, cx));
+                }
                 Some(DocView::Diff(d)) if matches!(d.read(cx).source, DiffSource::GitFile { .. }) => {
                     d.update(cx, |d, cx| d.reload(window, cx))
                 }
@@ -568,7 +586,79 @@ impl ProjectWindow {
             WorkspaceEvent::GitActivity(entry) => {
                 self.git_store.update(cx, |s, cx| s.add_activity(*entry, cx))
             }
+            WorkspaceEvent::ShowHistory(path) => self.show_history(&path, window, cx),
+            WorkspaceEvent::GetRevision(request) => self.get_revision(*request, window, cx),
         }
+    }
+
+    /// The commit `repo` is at, as its last status refresh saw it.
+    fn repo_head(&self, repo: &std::path::Path, cx: &App) -> Option<String> {
+        self.git_store
+            .read(cx)
+            .repos
+            .iter()
+            .find(|r| r.root == repo)
+            .and_then(|r| r.status.as_ref())
+            .and_then(|s| s.branch.oid.clone())
+    }
+
+    /// Show History of a file or folder: a tab listing the commits that
+    /// changed it, in the innermost repository it is in.
+    pub fn show_history(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self
+            .git_store
+            .read(cx)
+            .repos
+            .iter()
+            .filter(|r| path.starts_with(&r.root))
+            .max_by_key(|r| r.root.as_os_str().len())
+            .map(|r| r.root.clone());
+        let Some(repo) = repo else {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.toast(format!("{name} is not in a git repository, so it has no history."), cx);
+            return;
+        };
+        let rel = path.strip_prefix(&repo).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        let rel = if rel.is_empty() { ".".to_owned() } else { rel };
+        let folder = rel == "." || path.is_dir();
+        self.open_doc(DocKey::History { repo, path: rel, folder }, window, cx);
+    }
+
+    /// Carry out a confirmed Get: save the open editors (so no autosave
+    /// lands on top afterwards), then put the files back in the
+    /// background.
+    fn get_revision(
+        &mut self,
+        request: crate::history_view::GetRevision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saves = self.autosave_all(cx);
+        let git = self.model.read(cx).git();
+        cx.spawn_in(window, async move |this, cx| {
+            for save in saves {
+                save.await;
+            }
+            let r = request.clone();
+            let result = cx
+                .background_spawn(async move { git.get_revision(&r.repo, &r.sha, &r.path, r.from.as_deref(), true) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(plan) if plan.is_empty() => {
+                        this.toast(format!("{} is already as in {}.", request.name, request.short), cx)
+                    }
+                    Ok(plan) => this.toast(crate::history_view::done_toast(&request, &plan), cx),
+                    Err(e) => this.show_prompt(
+                        Prompt::message(format!("Could not get {}", request.name), format!("{e:#}")),
+                        window,
+                        cx,
+                    ),
+                }
+                this.git_changed(cx);
+            });
+        })
+        .detach();
     }
 
     /// Type `text` into the shown Claude session's prompt (never Enter).

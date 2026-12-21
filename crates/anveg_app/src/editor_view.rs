@@ -630,7 +630,7 @@ impl EditorView {
     /// The right-click menu: Ask Claude…, then the editor's own items.
     fn context_menu(&self) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
         let read_only = self.meta.as_ref().is_none_or(|m| m.read_only.is_some());
-        crate::ask_claude::code_menu(self.state.clone(), !read_only, self.lsp.is_some())
+        crate::ask_claude::code_menu(self.state.clone(), !read_only, self.lsp.is_some(), true)
     }
 
     // -----------------------------------------------------------------
@@ -1085,6 +1085,9 @@ impl Render for EditorView {
                 this.format(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &AskClaudeAboutSelection, _, cx| this.ask_claude(cx)))
+            .on_action(cx.listener(|this, _: &ShowFileHistory, _, cx| {
+                cx.emit(WorkspaceEvent::ShowHistory(this.path.clone()))
+            }))
             .on_action(cx.listener(|this, _: &ToggleSoftWrap, window, cx| {
                 this.toggle_soft_wrap(window, cx)
             }))

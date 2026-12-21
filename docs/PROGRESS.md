@@ -2583,3 +2583,55 @@ The owner asked for ⌘K to clear the terminal, and for a right-click menu with 
 - [ ] Right-click with and without a selection: Copy is enabled only with one; Paste pastes; Clear clears; the menu shows ⌘C, ⌘V and ⌘K.
 - [ ] Right-click opens the menu in a program that uses the mouse (for example `htop`, or vim with `:set mouse=a`).
 - [ ] ⌃-click (the Mac's other right click) opens the menu too.
+
+## Show History of a file or folder, and Get a revision
+
+The owner asked for a file's git history, "and also ability to retrieve that history into current file (without changing anything in git) it should work both for files and for folders".
+
+**Done**
+- **Show History** opens from:
+  - the Files tab's right-click menu (any file or folder in a repository, the project folder too);
+  - a file's tab, its diff tab or its merge tab (right-click);
+  - the editor's right-click menu.
+- **The History tab:**
+  - The commits that changed the file or folder are listed on the left, newest first (up to 1000). Each row shows the subject, short hash, author and age, plus "renamed from …", "added" or "deleted" for a file, or how many files changed for a folder.
+  - A file's history follows renames.
+  - The selected commit's change to that file or folder is shown on the right, in the usual diff view; the Split / Unified switch works.
+  - ↑ ↓ Home End move through the list.
+  - Whole Commit opens everything that commit changed.
+  - Right-click a row for Get This Revision…, Show Whole Commit and Copy Commit Hash.
+  - The list reloads when HEAD moves (a commit, a pull, a switch).
+- **Get…** puts the file or folder on disk as it was in the chosen commit:
+  - Nothing in git changes: the index, the branch and the history stay as they are, so the result shows as changes to commit or roll back.
+  - For a folder, the files from then are written or brought back, and files in git now that weren't there then are removed. Files not in git are left alone.
+  - For a file renamed since, that commit's content goes into the file under its current name.
+  - It asks first. For a file the question names it; for a folder it lists what is changed, brought back and removed (8 names per group, then a count). When nothing would change, a notice says so.
+  - A copy of every file overwritten or removed goes to the Trash first, in a folder named "Before getting … from …".
+  - Open editors are saved first, so a pending autosave can't land on top. An editor showing a file that Get changed reloads it, as for any change on disk.
+  - Get is greyed out on a commit that deleted the file.
+
+**Code**
+- `anveg_core::git`:
+  - `path_log` (`git log --name-status`, `--follow -M` for a file) and `parse_path_log`;
+  - `commit_diff_paths`;
+  - `revision_plan` (`git diff --name-status <commit> -- path`, with a content check for files on disk that git doesn't track now);
+  - `get_revision`: `git restore --source=<commit> --worktree`, which doesn't touch the index, or the blob through `cat-file --filters` when the file had another name then;
+  - `PathCommit`, `PathChange`, `RevisionPlan`.
+  - Three tests: following a rename, getting a folder without touching the index or HEAD, getting a file from before a rename.
+- `history_view.rs` (new): the view, the question and the notice (three tests).
+- `DocKey::History`, `DiffSource::CommitPaths`, and the `ShowHistory` / `GetRevision` workspace events. `ProjectWindow::show_history` finds the innermost repository; `get_revision` saves the editors, then runs it in the background.
+- Menus: `files_panel.rs`, `tab_menu.rs`, `ask_claude::code_menu` (new `ShowFileHistory` action). Icons: FileClock, FolderClock, ArchiveRestore, GitCommitHorizontal, Hash.
+
+**Verified (sandbox, Xvfb, test repo with 10 commits)**
+- Files ▸ README.md ▸ Show History listed its 3 commits ("added" on the first), with the selected commit's change to README.md.
+- Get on "Initial commit": the question named the file and the commit. After Get, README.md had its first content, showed as M in Files and in the Git tab's count, and the index and HEAD were unchanged. A copy was in the Trash, and the notice said what was done.
+- Files ▸ docs ▸ Show History listed 3 commits with "1 file" each. Get on the first commit listed "Changed: docs/notes.txt" and "Removed…: docs/guides/intro.md". After it, notes.txt was back to its first version and intro.md was gone (and its empty folder with it); the index was unchanged.
+- Show History from the editor's right-click and from a file tab's right-click opened the same tab. The row menu showed its three items; ↑ moved the selection and the diff.
+
+**Manual checks (Mac)**
+- [ ] Show History from the Files tab (file, folder, project folder), a file tab and the editor's right-click.
+- [ ] A file renamed in the past: the rows before the rename show it under its old name, and the diff shows the rename. Get from before the rename writes the current file.
+- [ ] Get on a file with unsaved edits open in an editor: the edits are saved first, the file then shows the old content, and the saved version is in the Trash.
+- [ ] Get on a folder: what is changed, brought back and removed matches the question; files not in git stay; `git status` shows the changes and `git diff --cached` is as before.
+- [ ] After a commit, the History tab's list gains the new commit.
+- [ ] Copy Commit Hash, Whole Commit, and the Split / Unified switch in the History tab.

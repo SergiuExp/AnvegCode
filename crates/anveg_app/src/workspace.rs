@@ -43,6 +43,10 @@ pub enum WorkspaceEvent {
     SetDiffLayout { split: bool },
     /// A push, pull or fetch happened: add it to the Git activity log.
     GitActivity(Box<anveg_core::git_activity::Entry>),
+    /// Show History of a file or folder.
+    ShowHistory(PathBuf),
+    /// Get a file or folder from an older commit (already confirmed).
+    GetRevision(Box<crate::history_view::GetRevision>),
 }
 
 /// What a prompt's button does. Gets the text field's value, if the prompt

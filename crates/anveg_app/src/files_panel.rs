@@ -673,8 +673,18 @@ impl FilesPanel {
             }
         };
         let rollback = !crate::rollback::Plan::of(self.store.read(cx), &path).is_empty();
-        if label.is_some() || rollback {
+        let history = !row.ignored && self.repo_of(&path, cx).is_some();
+        if label.is_some() || rollback || history {
             entries.push(MenuEntry::Separator);
+        }
+        if history {
+            let p = path.clone();
+            entries.push(item(
+                "history",
+                "Show History",
+                if row.is_dir { IconName::FolderClock } else { IconName::FileClock },
+                Box::new(move |_, cx| cx.emit(WorkspaceEvent::ShowHistory(p.clone()))),
+            ));
         }
         if let Some(label) = label {
             let p = path.clone();
