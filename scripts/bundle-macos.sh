@@ -14,8 +14,9 @@ cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { echo "Run this on macOS." >&2; exit 1; }
 
 NAME="Anveg Code"
-# Placeholder identifier: confirm the real one before distributing.
-BUNDLE_ID=${BUNDLE_ID:-dev.anveg.code}
+# The app's identity to macOS (notifications, privacy permissions). The app's
+# own files and Keychain items don't depend on it.
+BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.com}
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP="dist/$NAME.app"
 

@@ -26,7 +26,7 @@ done
 [ "$(uname -s)" = Darwin ] || { echo "Run this on macOS." >&2; exit 1; }
 
 NAME="Anveg Code"
-BUNDLE_ID=${BUNDLE_ID:-dev.anveg.code}
+BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.com}
 DEST=${DEST:-/Applications}
 SRC="dist/$NAME.app"
 TARGET="$DEST/$NAME.app"
@@ -47,7 +47,10 @@ running() {
 
 if running; then
   echo "==> $NAME is running; asking it to quit"
-  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+  # Ask the installed copy by its own identifier: an older one may differ.
+  installed_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" \
+    "$TARGET/Contents/Info.plist" 2>/dev/null || echo "$BUNDLE_ID")
+  osascript -e "tell application id \"$installed_id\" to quit" >/dev/null 2>&1 || true
   for _ in $(seq 1 60); do
     running || break
     sleep 1
