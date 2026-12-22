@@ -2772,7 +2772,7 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 
 **Not done**
 - The editor counts characters in positions for language servers, while servers count UTF-16 units (fixed next, below).
-- The split diff and the merge view still copy their text on each key.
+- The split diff and the merge view still copy their text on each key (fixed later, below).
 
 **Manual checks (Mac)**
 - [ ] Open a source file of several MB and type quickly, near the top and in the middle: no lag.
@@ -2803,3 +2803,38 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 **Manual checks (Mac)**
 - [ ] In a Rust, Go or TypeScript file with an emoji in a string: completion, hover and ⌘-click after it on the same line.
 - [ ] ⌥⇧F on a badly formatted file: the result matches the formatter's own, and one ⌘Z brings the old text back.
+
+---
+
+## Typing in the split diff and the merge view (2026-12-22)
+
+**Done**
+- Each key copied the whole file twice and compared all of it with the other side. Now only the lines around the edit are compared (`side_diff::follow_edit`, `merge3::follow_edit`, `rope_change::line_edit`), and the texts are ropes that share memory with the editors.
+- The split diff compares the whole file in the background 0.3 seconds after the last key, as that may line the sides up better.
+- It also reloads after each autosave. That comparison now runs in the background too. It froze the window for up to a second in a large file.
+- Changes off screen are no longer drawn between the panes, and the line lists aren't copied for every frame.
+
+**Fixed on the way**
+- **Stage, Revert and the merge could use the wrong lines** where the same lines repeat (`{`, `}`, blank lines). `similar` 2.7 sometimes reports a wrong position for an added or removed block, and we used it. Positions are now counted from the lines themselves. With short random texts made of such lines, staging every change gave a wrong file in 467 of 20,000 cases before.
+- A lone carriage return in a line counted as a line end when comparing but nowhere else, which shifted every change after it.
+- The buttons between the panes were placed with the previous frame's positions, and could stay in the wrong place after a jump. A frame is added when the positions change.
+
+**Measured** (Linux, optimized build, 580 KB file with 426 changes, main thread)
+
+| | Before | After |
+|---|---|---|
+| Split diff, per key | 41 ms | 17 ms |
+| Split diff, in the 3 s after typing stops | 850–1200 ms | 220–240 ms |
+| Merge view, per key | 32 ms | 19 ms |
+
+**Verified**
+- Random edits (about 9,000 for the changes, 20,000 for the changed lines): the changes always describe both texts correctly.
+- In the app: typing a new block, autosave, Stage and Revert of one change, typing at the end of the file; in the merge view typing, taking both sides of a conflict and saving. The files on disk and in the index had exactly the expected differences; the merge matched `git merge-file` everywhere else.
+
+**Not done**
+- After Stage, the split diff jumps to the top of the file. It did before too.
+
+**Manual checks (Mac)**
+- [ ] Type in the split diff of a large file with many changes, pausing now and then: no stutter, and the colours follow.
+- [ ] Stage and revert single changes there; check with `git diff --cached` and `git diff`.
+- [ ] In a merge, type in the result above and inside a conflict, then take a side.

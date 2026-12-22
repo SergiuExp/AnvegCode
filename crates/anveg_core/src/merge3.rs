@@ -14,9 +14,7 @@
 
 use std::ops::Range;
 
-use similar::{Algorithm, DiffOp, TextDiff};
-
-use crate::side_diff;
+use crate::side_diff::{self, LineEdit, changes};
 
 /// What kind of change a chunk is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,28 +42,6 @@ impl Chunk {
     pub fn is_conflict(&self) -> bool {
         self.kind == Kind::Conflict
     }
-}
-
-/// Changed blocks from `a` to `b` as (range in a, range in b).
-fn changes(a: &str, b: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    let diff = TextDiff::configure()
-        .algorithm(Algorithm::Myers)
-        .diff_lines(a, b);
-    let mut out: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    for op in diff.ops() {
-        if matches!(op, DiffOp::Equal { .. }) {
-            continue;
-        }
-        let (x, y) = (op.old_range(), op.new_range());
-        match out.last_mut() {
-            Some((lx, ly)) if lx.end == x.start && ly.end == y.start => {
-                lx.end = x.end;
-                ly.end = y.end;
-            }
-            _ => out.push((x, y)),
-        }
-    }
-    out
 }
 
 /// The text of `lines` in `text`.
@@ -177,11 +153,12 @@ pub fn initial_result(
     (out, ranges)
 }
 
-/// After the result changed from `old` to `new`, move each chunk's range
-/// in it: lines before an edit stay, lines after it shift, and an edit
-/// that touches a chunk grows or shrinks it.
-pub fn follow_edit(old: &str, new: &str, ranges: &mut [Range<usize>]) {
-    let edits = changes(old, new);
+/// After an edit of the result replaced the lines `old` with `new`, move
+/// each chunk's range in it: lines before an edit stay, lines after it
+/// shift, and an edit that touches a chunk grows or shrinks it.
+pub fn follow_edit(edit: LineEdit, old: &str, new: &str, ranges: &mut [Range<usize>]) {
+    let at = |r: Range<usize>| r.start + edit.start..r.end + edit.start;
+    let edits: Vec<_> = changes(old, new).into_iter().map(|(x, y)| (at(x), at(y))).collect();
     if edits.is_empty() {
         return;
     }
@@ -256,15 +233,6 @@ pub fn splice_lines(text: &str, lines: Range<usize>, with: &str) -> Splice {
         text: out,
         lines: side_diff::line_starts(with).len(),
     }
-}
-
-/// `text` with `splice` done.
-pub fn apply_splice(text: &str, splice: &Splice) -> String {
-    let mut out = String::with_capacity(text.len() + splice.text.len());
-    out.push_str(&text[..splice.bytes.start]);
-    out.push_str(&splice.text);
-    out.push_str(&text[splice.bytes.end..]);
-    out
 }
 
 /// Whether the text still holds git's conflict markers (`<<<<<<<`,
@@ -387,25 +355,52 @@ mod tests {
         assert_eq!(initial_result(base, ours, theirs, &c).0, "A\nb\nC");
     }
 
+    /// Follow a change of the whole text.
+    fn follow_all(old: &str, new: &str, ranges: &mut [Range<usize>]) {
+        let count = |s: &str| side_diff::line_starts(s).len();
+        let edit = LineEdit { start: 0, old_end: count(old), new_end: count(new) };
+        follow_edit(edit, old, new, ranges);
+    }
+
+    #[test]
+    fn only_the_edited_lines_are_needed() {
+        // Line 2 of a, b, c, d, e becomes two lines.
+        let edit = LineEdit { start: 2, old_end: 3, new_end: 4 };
+        let (mut some, mut all) = (vec![0..1, 2..3, 4..5], vec![0..1, 2..3, 4..5]);
+        follow_edit(edit, "c\n", "c\nx\n", &mut some);
+        follow_all("a\nb\nc\nd\ne\n", "a\nb\nc\nx\nd\ne\n", &mut all);
+        assert_eq!(some, all);
+        assert_eq!(some, vec![0..1, 2..4, 5..6]);
+    }
+
     #[test]
     fn ranges_follow_edits() {
         let old = "a\nb\nc\nd\ne\n";
         let mut r = vec![1..2, 3..4];
         // Insert two lines before the first chunk: both shift.
-        follow_edit(old, "x\ny\na\nb\nc\nd\ne\n", &mut r);
+        follow_all(old, "x\ny\na\nb\nc\nd\ne\n", &mut r);
         assert_eq!(r, vec![3..4, 5..6]);
         // Edit inside the first chunk (one line becomes three).
         let mut r = vec![1..2, 3..4];
-        follow_edit(old, "a\nb1\nb2\nb3\nc\nd\ne\n", &mut r);
+        follow_all(old, "a\nb1\nb2\nb3\nc\nd\ne\n", &mut r);
         assert_eq!(r, vec![1..4, 5..6]);
         // Delete the line between the chunks.
         let mut r = vec![1..2, 3..4];
-        follow_edit(old, "a\nb\nd\ne\n", &mut r);
+        follow_all(old, "a\nb\nd\ne\n", &mut r);
         assert_eq!(r, vec![1..2, 2..3]);
         // An empty chunk (a deletion) grows when lines are typed into it.
         let mut r = vec![0..1, 2..2];
-        follow_edit(old, "a\nb\nnew\nc\nd\ne\n", &mut r);
+        follow_all(old, "a\nb\nnew\nc\nd\ne\n", &mut r);
         assert_eq!(r, vec![0..1, 2..3]);
+    }
+
+    /// `text` with `splice` done.
+    fn apply_splice(text: &str, splice: &Splice) -> String {
+        let mut out = String::with_capacity(text.len() + splice.text.len());
+        out.push_str(&text[..splice.bytes.start]);
+        out.push_str(&splice.text);
+        out.push_str(&text[splice.bytes.end..]);
+        out
     }
 
     #[test]

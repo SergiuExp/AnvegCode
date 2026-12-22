@@ -33,7 +33,8 @@ use anveg_core::side_diff::{self, Hunk};
 use futures::StreamExt as _;
 use gpui_cn::prelude::*;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent};
+use gpui_kit::component::Rope;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent, RopeExt as _};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Render,
@@ -42,6 +43,7 @@ use gpui_kit::{
 };
 
 use crate::model::model;
+use crate::rope_change::{self, same_text};
 use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::WorkspaceEvent;
@@ -50,12 +52,15 @@ use crate::workspace::WorkspaceEvent;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Autosave this long after the last edit.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// Compare the whole file this long after the last edit (see
+/// [`side_diff::follow_edit`]).
+const DIFF_DELAY: Duration = Duration::from_millis(300);
 /// The middle strip.
 const GUTTER: f32 = 64.0;
 
 /// Where the lines are on screen, from the last frame (for the buttons in
 /// the middle strip, which are laid out before the editors paint).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct PaneGeometry {
     /// Top of line `row`, in window coordinates.
     y: f32,
@@ -70,32 +75,27 @@ impl PaneGeometry {
     }
 }
 
-/// One side's text and where its lines start.
+/// One side's text. It shares its memory with the editor's.
 #[derive(Default)]
 struct Side {
-    text: String,
-    starts: Vec<usize>,
+    text: Rope,
     /// The original used CRLF line endings (shown and diffed as LF).
     crlf: bool,
 }
 
 impl Side {
-    fn new(text: String, crlf: bool) -> Self {
-        let starts = side_diff::line_starts(&text);
-        Self { text, starts, crlf }
+    /// What to call for the text as a file's bytes, off the main thread.
+    fn encoder(&self) -> impl FnOnce() -> Vec<u8> + Send + 'static {
+        let (text, crlf) = (self.text.clone(), self.crlf);
+        move || encode(text.to_string(), crlf)
     }
+}
 
-    fn set(&mut self, text: String) {
-        self.starts = side_diff::line_starts(&text);
-        self.text = text;
-    }
-
-    fn encoded(&self) -> Vec<u8> {
-        if self.crlf {
-            self.text.replace('\n', "\r\n").into_bytes()
-        } else {
-            self.text.clone().into_bytes()
-        }
+fn encode(text: String, crlf: bool) -> Vec<u8> {
+    if crlf {
+        text.replace('\n', "\r\n").into_bytes()
+    } else {
+        text.into_bytes()
     }
 }
 
@@ -104,6 +104,10 @@ struct Loaded {
     right: (String, bool),
     /// The working file exists (else the right side is read-only).
     right_exists: bool,
+    /// The changes between the left side and `compared`: the right side, or
+    /// the unsaved edits there were here.
+    hunks: Vec<Hunk>,
+    compared: Rope,
 }
 
 enum LoadError {
@@ -126,7 +130,7 @@ pub struct SplitDiffView {
     hunks: Rc<Vec<Hunk>>,
     editable: bool,
     /// The working file as last read or written by this view.
-    disk_text: String,
+    disk_text: Rope,
     /// The file changed on disk while there were unsaved edits here.
     conflict: bool,
     error: Option<SharedString>,
@@ -143,6 +147,8 @@ pub struct SplitDiffView {
     jump_to_first: bool,
     focus: FocusHandle,
     save_task: Option<Task<()>>,
+    /// The full comparison to come.
+    diff_task: Option<Task<()>>,
     _watch: Option<fswatch::Subscription>,
     _subs: Vec<Subscription>,
     _tasks: TaskList,
@@ -209,7 +215,7 @@ impl SplitDiffView {
             right: Side::default(),
             hunks: Rc::new(Vec::new()),
             editable: false,
-            disk_text: String::new(),
+            disk_text: Rope::new(),
             conflict: false,
             error: None,
             loading: true,
@@ -222,6 +228,7 @@ impl SplitDiffView {
             jump_to_first: true,
             focus: cx.focus_handle(),
             save_task: None,
+            diff_task: None,
             _watch: None,
             _subs: Vec::new(),
             _tasks: TaskList::default(),
@@ -266,7 +273,7 @@ impl SplitDiffView {
             let why = match self.kind {
                 DiffKind::Staged => Some("the staged version"),
                 DiffKind::Unstaged | DiffKind::Untracked => {
-                    (self.right.text != self.disk_text).then_some("unsaved edits")
+                    self.has_edits().then_some("unsaved edits")
                 }
             };
             (right, why)
@@ -285,7 +292,11 @@ impl SplitDiffView {
 
     /// Edits on the right side that are not on disk yet.
     pub fn has_unsaved_edits(&self) -> bool {
-        self.editable && self.right.text != self.disk_text
+        self.editable && self.has_edits()
+    }
+
+    fn has_edits(&self) -> bool {
+        !same_text(&self.right.text, &self.disk_text)
     }
 
     /// Read both sides (on open, and after git operations).
@@ -293,6 +304,7 @@ impl SplitDiffView {
         let git = model(cx).read(cx).git();
         let (repo, path, kind) = (self.repo.clone(), self.path.clone(), self.kind);
         let file = self.file();
+        let mine = self.has_unsaved_edits().then(|| self.right.text.clone());
         let task = cx.background_spawn(async move {
             let blob = |spec: String| -> Result<(String, bool), LoadError> {
                 match git.blob(&repo, &spec) {
@@ -315,7 +327,14 @@ impl SplitDiffView {
                     }
                 }
             };
+            let hunks = match &mine {
+                Some(mine) => side_diff::hunks(&left.0, &mine.to_string()),
+                None => side_diff::hunks(&left.0, &right.0),
+            };
+            let compared = mine.unwrap_or_else(|| Rope::from(right.0.as_str()));
             Ok::<_, LoadError>(Loaded {
+                hunks,
+                compared,
                 left,
                 right,
                 right_exists,
@@ -350,34 +369,31 @@ impl SplitDiffView {
             let extra = model(cx).read(cx).settings.editor.file_types.clone();
             crate::languages::language_for(std::path::Path::new(&self.path), &extra)
         };
-        self.left = Side::new(loaded.left.0, loaded.left.1);
+        let left_text = loaded.left.0;
         let right_text = loaded.right.0;
         // Edits not on disk yet (a reload after a git operation, before the
         // save): keep them. If the file changed underneath, the banner asks
         // which to keep; the old base makes the pending save stop and ask too.
         let keep_edits = self.has_unsaved_edits() && self.right_state.is_some() && loaded.right_exists;
-        if keep_edits {
-            if right_text != self.disk_text {
-                self.conflict = true;
-            }
-        } else if self.kind != DiffKind::Staged {
-            self.disk_text = right_text.clone();
+        if keep_edits && self.disk_text != *right_text {
+            self.conflict = true;
         }
         // Left: replace the text in place (keeps the scroll position).
-        match &self.left_state {
+        let state = match &self.left_state {
             // Replaced only when it changed (setting it resets the scroll).
             Some(state) => {
-                if state.read(cx).value().as_ref() != self.left.text {
-                    let text = self.left.text.clone();
+                if *state.read(cx).text() != *left_text {
+                    let text = left_text.clone();
                     state.update(cx, |s, cx| {
                         s.set_readonly(false, cx);
                         s.set_value(text, window, cx);
                         s.set_readonly(true, cx);
                     });
                 }
+                state.clone()
             }
             None => {
-                let text = self.left.text.clone();
+                let text = left_text.clone();
                 let state = cx.new(|cx| {
                     EditorState::new(window, cx)
                         .language(lang)
@@ -388,15 +404,23 @@ impl SplitDiffView {
                 });
                 state.update(cx, |s, cx| s.set_readonly(true, cx));
                 self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
-                self.left_state = Some(state);
+                self.left_state = Some(state.clone());
+                state
             }
-        }
+        };
+        self.left = Side {
+            text: rope_change::shared(state.read(cx).text(), &left_text),
+            crlf: loaded.left.1,
+        };
         // Right: only replaced when it differs, and not over unsaved edits.
         let editable = self.editable;
-        match &self.right_state {
-            Some(state) if keep_edits => state.update(cx, |s, cx| s.set_readonly(!editable, cx)),
+        let state = match &self.right_state {
+            Some(state) if keep_edits => {
+                state.update(cx, |s, cx| s.set_readonly(!editable, cx));
+                state.clone()
+            }
             Some(state) => {
-                if state.read(cx).value().as_ref() != right_text {
+                if *state.read(cx).text() != *right_text {
                     let text = right_text.clone();
                     state.update(cx, |s, cx| {
                         s.set_readonly(false, cx);
@@ -404,6 +428,7 @@ impl SplitDiffView {
                     });
                 }
                 state.update(cx, |s, cx| s.set_readonly(!editable, cx));
+                state.clone()
             }
             None => {
                 let text = right_text.clone();
@@ -420,38 +445,76 @@ impl SplitDiffView {
                 self._subs
                     .push(cx.subscribe_in(&state, window, |this, state, event, window, cx| {
                         if matches!(event, EditorEvent::Change) {
-                            let text = state.read(cx).value().to_string();
+                            let text = state.read(cx).text().clone();
                             this.right_changed(text, window, cx);
                         }
                     }));
-                self.right_state = Some(state);
+                self.right_state = Some(state.clone());
+                state
+            }
+        };
+        if !keep_edits {
+            self.right = Side {
+                text: rope_change::shared(state.read(cx).text(), &right_text),
+                crlf: loaded.right.1,
+            };
+            if self.kind != DiffKind::Staged {
+                self.disk_text = self.right.text.clone();
             }
         }
-        if !keep_edits {
-            self.right = Side::new(right_text, loaded.right.1);
+        // Edited, or saved, while the sides were read.
+        let mut hunks = loaded.hunks;
+        let outdated = !same_text(&loaded.compared, &self.right.text);
+        if outdated {
+            hunks = follow(&hunks, &self.left.text, &loaded.compared, &self.right.text);
         }
-        self.recompute();
+        self.set_hunks(hunks);
+        self.diff_task = None;
+        if outdated {
+            self.schedule_diff(cx);
+        }
         cx.emit(WorkspaceEvent::TitleChanged);
         cx.notify();
     }
 
-    fn recompute(&mut self) {
-        self.hunks = Rc::new(side_diff::hunks(&self.left.text, &self.right.text));
+    fn set_hunks(&mut self, hunks: Vec<Hunk>) {
+        self.hunks = Rc::new(hunks);
         if self.current >= self.hunks.len() {
             self.current = self.hunks.len().saturating_sub(1);
         }
     }
 
-    fn right_changed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if text == self.right.text {
+    /// Runs for every key: only the lines around the edit are compared.
+    fn right_changed(&mut self, text: Rope, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.right.text, text);
+        if same_text(&old, &self.right.text) {
             return;
         }
-        self.right.set(text);
-        self.recompute();
+        self.set_hunks(follow(&self.hunks, &self.left.text, &old, &self.right.text));
+        self.schedule_diff(cx);
         if self.editable {
             self.schedule_save(window, cx);
         }
         cx.notify();
+    }
+
+    /// Once the typing pauses, compare the whole file in the background:
+    /// it may line the sides up better than following each edit did.
+    fn schedule_diff(&mut self, cx: &mut Context<Self>) {
+        let (left, right) = (self.left.text.clone(), self.right.text.clone());
+        // Another edit or a load replaces the task.
+        self.diff_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DIFF_DELAY).await;
+            let hunks = cx
+                .background_spawn(async move { side_diff::hunks(&left.to_string(), &right.to_string()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if *this.hunks != hunks {
+                    this.set_hunks(hunks);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     // -----------------------------------------------------------------
@@ -468,23 +531,23 @@ impl SplitDiffView {
     /// Write the right side to disk, unless the file changed underneath.
     fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_task = None;
-        if !self.editable || self.right.text == self.disk_text {
+        if !self.has_unsaved_edits() {
             return;
         }
         let file = self.file();
         let expected = self.disk_text.clone();
         let text = self.right.text.clone();
-        let bytes = self.right.encoded();
+        let encode = self.right.encoder();
         let task = cx.background_spawn(async move {
             let on_disk = match read_disk(&file) {
                 Some(Ok((t, _))) => t,
                 Some(Err(_)) => return Err("could not read the file".to_owned()),
                 None => String::new(),
             };
-            if on_disk != expected {
+            if expected != *on_disk {
                 return Ok(false);
             }
-            anveg_core::atomic::write_bytes(&file, &bytes)
+            anveg_core::atomic::write_bytes(&file, &encode())
                 .map(|()| true)
                 .map_err(|e| format!("{e:#}"))
         });
@@ -543,10 +606,10 @@ impl SplitDiffView {
                     // Deleted, binary or unreadable now: start over.
                     _ => return this.load(window, cx),
                 };
-                if on_disk == this.disk_text {
+                if this.disk_text == *on_disk {
                     return; // our own save
                 }
-                if this.right.text == this.disk_text {
+                if !this.has_edits() {
                     this.load(window, cx);
                 } else {
                     this.conflict = true;
@@ -562,7 +625,7 @@ impl SplitDiffView {
             // Overwrite: take the disk's text as the base, then save ours.
             let file = self.file();
             if let Some(Ok((t, _))) = read_disk(&file) {
-                self.disk_text = t;
+                self.disk_text = Rope::from(t);
             }
             self.save_now(window, cx);
         } else {
@@ -588,8 +651,8 @@ impl SplitDiffView {
         if !self.editable {
             return;
         }
-        let range = side_diff::line_bytes(&self.right.text, hunk.right.clone());
-        let with = self.left.text[side_diff::line_bytes(&self.left.text, hunk.left.clone())].to_owned();
+        let range = rope_change::line_bytes(&self.right.text, hunk.right.clone());
+        let with = rope_change::lines(&self.left.text, hunk.left.clone());
         state.update(cx, |s, cx| {
             s.set_selected_range(range, cx);
             s.replace(with, window, cx);
@@ -601,12 +664,7 @@ impl SplitDiffView {
         let Some(hunk) = self.hunks.get(ix).cloned() else {
             return;
         };
-        let new_index = match self.kind {
-            DiffKind::Staged => side_diff::revert(&self.left.text, &self.right.text, &hunk),
-            DiffKind::Unstaged | DiffKind::Untracked => {
-                side_diff::accept(&self.left.text, &self.right.text, &hunk)
-            }
-        };
+        let (kind, left, right) = (self.kind, self.left.text.clone(), self.right.text.clone());
         // The index keeps the line endings it had (the working file's for
         // a new file).
         let crlf = match self.kind {
@@ -614,16 +672,18 @@ impl SplitDiffView {
             DiffKind::Unstaged => self.left.crlf,
             DiffKind::Untracked => self.right.crlf,
         };
-        let bytes = if crlf {
-            new_index.replace('\n', "\r\n").into_bytes()
-        } else {
-            new_index.into_bytes()
-        };
         let git = model(cx).read(cx).git();
         let (repo, path) = (self.repo.clone(), self.path.clone());
         self.busy = true;
         let task =
-            cx.background_spawn(async move { git.set_index_content(&repo, &path, &bytes) });
+            cx.background_spawn(async move {
+                let (left, right) = (left.to_string(), right.to_string());
+                let index = match kind {
+                    DiffKind::Staged => side_diff::revert(&left, &right, &hunk),
+                    DiffKind::Unstaged | DiffKind::Untracked => side_diff::accept(&left, &right, &hunk),
+                };
+                git.set_index_content(&repo, &path, &encode(index, crlf))
+            });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -723,16 +783,6 @@ impl SplitDiffView {
     ) -> impl IntoElement {
         let dark = cx.theme().is_dark();
         let hunks = self.hunks.clone();
-        let starts = if left_side {
-            self.left.starts.clone()
-        } else {
-            self.right.starts.clone()
-        };
-        let text_len = if left_side {
-            self.left.text.len()
-        } else {
-            self.right.text.len()
-        };
         let geom = if left_side {
             self.left_geom.clone()
         } else {
@@ -761,7 +811,7 @@ impl SplitDiffView {
                         else {
                             return;
                         };
-                        let line_start = |line: usize| starts.get(line).copied().unwrap_or(text_len);
+                        let line_start = |line: usize| state.text().line_start_offset(line);
                         let Some(reference) =
                             state.range_to_bounds(&(line_start(rows.start)..line_start(rows.start)))
                         else {
@@ -773,7 +823,11 @@ impl SplitDiffView {
                             line_height: f32::from(lh),
                             ready: true,
                         };
-                        geom.set(g);
+                        // The buttons between the panes were laid out with
+                        // the old positions: draw them again.
+                        if geom.replace(g) != g {
+                            window.request_animation_frame();
+                        }
                         window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
                             paint_side(&hunks, left_side, g, bounds, &rows, dark, window, |range| {
                                 let (line, r) = range;
@@ -898,6 +952,9 @@ impl SplitDiffView {
                     for h in hunks.iter() {
                         let (ly0, ly1) = (l.line_y(h.left.start), l.line_y(h.left.end));
                         let (ry0, ry1) = (r.line_y(h.right.start), r.line_y(h.right.end));
+                        if ly1.max(ry1) + 2.0 < f32::from(g.top()) || ly0.min(ry0) > f32::from(g.bottom()) {
+                            continue;
+                        }
                         let color = kind_color(h, dark).opacity(if dark { 0.28 } else { 0.18 });
                         let mut path = PathBuilder::fill();
                         let mid = (x0 + x1) / 2.0;
@@ -926,6 +983,16 @@ impl SplitDiffView {
         .left_0()
         .size_full()
     }
+}
+
+/// The changes after the right side went from `old` to `new`.
+fn follow(hunks: &[Hunk], left: &Rope, old: &Rope, new: &Rope) -> Vec<Hunk> {
+    side_diff::follow_edit(
+        hunks,
+        rope_change::line_edit(old, new),
+        |lines| rope_change::lines(left, lines),
+        |lines| rope_change::lines(new, lines),
+    )
 }
 
 /// Added (only on the right): green; removed (only on the left): red;
@@ -1154,17 +1221,17 @@ impl Render for SplitDiffView {
 /// a background thread), unless the file changed underneath.
 impl Drop for SplitDiffView {
     fn drop(&mut self) {
-        if self.save_task.is_none() || !self.editable || self.right.text == self.disk_text {
+        if self.save_task.is_none() || !self.has_unsaved_edits() {
             return;
         }
         let file = self.repo.join(&self.path);
         let expected = std::mem::take(&mut self.disk_text);
-        let bytes = self.right.encoded();
+        let encode = self.right.encoder();
         let _ = std::thread::Builder::new()
             .name("diff-save".into())
             .spawn(move || {
-                if matches!(read_disk(&file), Some(Ok((ref t, _))) if *t == expected) {
-                    let _ = anveg_core::atomic::write_bytes(&file, &bytes);
+                if matches!(read_disk(&file), Some(Ok((ref t, _))) if expected == **t) {
+                    let _ = anveg_core::atomic::write_bytes(&file, &encode());
                 }
             });
     }

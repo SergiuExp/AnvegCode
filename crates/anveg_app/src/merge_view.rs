@@ -32,7 +32,8 @@ use anveg_core::merge3::{self, Chunk, Kind};
 use anveg_core::side_diff::{self, Hunk};
 use gpui_cn::prelude::*;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent};
+use gpui_kit::component::Rope;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent, RopeExt as _};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Render,
@@ -40,6 +41,7 @@ use gpui_kit::{
 };
 
 use crate::model::model;
+use crate::rope_change::{self, same_text};
 use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
@@ -54,7 +56,7 @@ const GUTTER: f32 = 52.0;
 type Link = (Range<usize>, Range<usize>, Hsla);
 
 /// Where a pane's lines are on screen, from the last frame.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Geometry {
     y: f32,
     row: usize,
@@ -65,26 +67,6 @@ struct Geometry {
 impl Geometry {
     fn line_y(&self, line: usize) -> f32 {
         self.y + (line as f32 - self.row as f32) * self.line_height
-    }
-}
-
-/// One version: its text (LF line endings) and where its lines start.
-#[derive(Default)]
-struct Version {
-    text: String,
-    starts: Vec<usize>,
-    crlf: bool,
-}
-
-impl Version {
-    fn new(text: String, crlf: bool) -> Self {
-        let starts = side_diff::line_starts(&text);
-        Self { text, starts, crlf }
-    }
-
-    fn set(&mut self, text: String) {
-        self.starts = side_diff::line_starts(&text);
-        self.text = text;
     }
 }
 
@@ -141,10 +123,13 @@ pub struct MergeView {
     pub repo: PathBuf,
     pub path: String,
     op: ConflictOp,
-    base: String,
-    yours: Version,
-    theirs: Version,
-    result: Version,
+    /// The three texts (LF line endings). They share their memory with the
+    /// editors'.
+    yours: Rope,
+    theirs: Rope,
+    result: Rope,
+    /// The result is saved with CRLF line endings.
+    crlf: bool,
     chunks: Rc<Vec<Chunk>>,
     /// Each chunk's lines in the result (follows edits).
     ranges: Rc<Vec<Range<usize>>>,
@@ -187,10 +172,10 @@ impl MergeView {
             repo,
             path,
             op: ConflictOp::Merge,
-            base: String::new(),
-            yours: Version::default(),
-            theirs: Version::default(),
-            result: Version::default(),
+            yours: Rope::new(),
+            theirs: Rope::new(),
+            result: Rope::new(),
+            crlf: false,
             chunks: Rc::default(),
             ranges: Rc::default(),
             choices: Vec::new(),
@@ -329,10 +314,7 @@ impl MergeView {
                 Kind::Conflict => Choice::default(),
             })
             .collect();
-        self.base = base;
-        self.result = Version::new(result, yours.1);
-        self.yours = Version::new(yours.0, yours.1);
-        self.theirs = Version::new(theirs.0, theirs.1);
+        self.crlf = yours.1;
         self.chunks = Rc::new(chunks);
         self.ranges = Rc::new(ranges);
         let lang = {
@@ -351,16 +333,19 @@ impl MergeView {
             state.update(cx, |s, cx| s.set_readonly(readonly, cx));
             state
         };
-        let left = make(self.yours.text.clone(), true, window, cx);
-        let middle = make(self.result.text.clone(), false, window, cx);
-        let right = make(self.theirs.text.clone(), true, window, cx);
+        let left = make(yours.0.clone(), true, window, cx);
+        let middle = make(result.clone(), false, window, cx);
+        let right = make(theirs.0.clone(), true, window, cx);
+        self.yours = rope_change::shared(left.read(cx).text(), &yours.0);
+        self.result = rope_change::shared(middle.read(cx).text(), &result);
+        self.theirs = rope_change::shared(right.read(cx).text(), &theirs.0);
         for s in [&left, &middle, &right] {
             self._subs.push(cx.observe(s, |_, _, cx| cx.notify()));
         }
         self._subs.push(
             cx.subscribe_in(&middle, window, |this, state, event, _, cx| {
                 if matches!(event, EditorEvent::Change) {
-                    let text = state.read(cx).value().to_string();
+                    let text = state.read(cx).text().clone();
                     this.result_edited(text, cx);
                 }
             }),
@@ -370,15 +355,20 @@ impl MergeView {
         cx.emit(WorkspaceEvent::TitleChanged);
     }
 
-    /// Typing in the result: move the changes' ranges along.
-    fn result_edited(&mut self, text: String, cx: &mut Context<Self>) {
-        if text == self.result.text {
+    /// Typing in the result: move the changes' ranges along. Runs for every
+    /// key, and looks only at the lines that changed.
+    fn result_edited(&mut self, text: Rope, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.result, text);
+        if same_text(&old, &self.result) {
             return;
         }
-        let mut ranges = (*self.ranges).clone();
-        merge3::follow_edit(&self.result.text, &text, &mut ranges);
-        self.ranges = Rc::new(ranges);
-        self.result.set(text);
+        let edit = rope_change::line_edit(&old, &self.result);
+        merge3::follow_edit(
+            edit,
+            &rope_change::lines(&old, edit.start..edit.old_end),
+            &rope_change::lines(&self.result, edit.start..edit.new_end),
+            Rc::make_mut(&mut self.ranges).as_mut_slice(),
+        );
         self.touched = true;
         cx.notify();
     }
@@ -414,19 +404,18 @@ impl MergeView {
             return;
         };
         let (side, lines) = if s == 0 {
-            (&self.yours.text, chunk.ours.clone())
+            (&self.yours, chunk.ours.clone())
         } else {
-            (&self.theirs.text, chunk.theirs.clone())
+            (&self.theirs, chunk.theirs.clone())
         };
-        let with = merge3::lines_text(side, lines).to_owned();
+        let with = rope_change::lines(side, lines);
         let append = self.choices[i].applied[1 - s];
         let target = if append {
             range.end..range.end
         } else {
             range.clone()
         };
-        let splice = merge3::splice_lines(&self.result.text, target.clone(), &with);
-        let new_text = merge3::apply_splice(&self.result.text, &splice);
+        let splice = merge3::splice_lines(&self.result.to_string(), target.clone(), &with);
         let new_range = if append {
             range.start..range.end + splice.lines
         } else {
@@ -440,7 +429,8 @@ impl MergeView {
             *r = shift(r.start)..shift(r.end);
         }
         self.ranges = Rc::new(ranges);
-        self.result.set(new_text);
+        self.result.remove(splice.bytes.clone());
+        self.result.insert(splice.bytes.start, &splice.text);
         self.choices[i].applied[s] = true;
         self.touched = true;
         // The editor follows (undoable); its change event then matches.
@@ -493,7 +483,7 @@ impl MergeView {
 
     fn apply_clicked(&mut self, cx: &mut Context<Self>) {
         let left = self.conflicts_left();
-        let markers = merge3::has_markers(&self.result.text);
+        let markers = merge3::has_markers(&self.result.to_string());
         if left == 0 && !markers {
             let bytes = self.encoded();
             self.finish(Some(bytes), cx);
@@ -528,10 +518,11 @@ impl MergeView {
     }
 
     fn encoded(&self) -> Vec<u8> {
-        if self.result.crlf {
-            self.result.text.replace('\n', "\r\n").into_bytes()
+        let text = self.result.to_string();
+        if self.crlf {
+            text.replace('\n', "\r\n").into_bytes()
         } else {
-            self.result.text.clone().into_bytes()
+            text.into_bytes()
         }
     }
 
@@ -733,6 +724,10 @@ impl MergeView {
         let now = [0, 1, 2].map(|i| f32::from(states[i].read(cx).scroll_offset().y));
         let last = self.last_scroll.get();
         let moved = [0, 1, 2].map(|i| (now[i] - last[i]).abs() > 0.5);
+        if moved == [false; 3] {
+            self.last_scroll.set(now);
+            return;
+        }
         let (lp, rp) = (self.pairs(true), self.pairs(false));
         let set = |i: usize, line: f64, cx: &mut Context<Self>| -> f32 {
             let y = -(line as f32) * lh;
@@ -806,12 +801,6 @@ impl MergeView {
         };
         let state = states[pane].clone();
         let bands = self.bands(pane, dark);
-        let version = match pane {
-            0 => &self.yours,
-            1 => &self.result,
-            _ => &self.theirs,
-        };
-        let (starts, text_len) = (version.starts.clone(), version.text.len());
         let geom = self.geoms[pane].clone();
         let overlay = state.clone();
         div()
@@ -835,7 +824,7 @@ impl MergeView {
                         else {
                             return;
                         };
-                        let at = |line: usize| starts.get(line).copied().unwrap_or(text_len);
+                        let at = |line: usize| state.text().line_start_offset(line);
                         let Some(reference) =
                             state.range_to_bounds(&(at(rows.start)..at(rows.start)))
                         else {
@@ -847,7 +836,11 @@ impl MergeView {
                             line_height: f32::from(lh),
                             ready: true,
                         };
-                        geom.set(g);
+                        // The buttons between the panes were laid out with
+                        // the old positions: draw them again.
+                        if geom.replace(g) != g {
+                            window.request_animation_frame();
+                        }
                         let alpha = if dark { 0.20 } else { 0.13 };
                         window.with_content_mask(
                             Some(gpui_kit::ContentMask { bounds }),
@@ -1034,6 +1027,9 @@ impl MergeView {
                                 z.line_y(r.start),
                                 z.line_y(r.end).max(z.line_y(r.start) + 2.0),
                             );
+                            if ly1.max(ry1) < f32::from(b.top()) || ly0.min(ry0) > f32::from(b.bottom()) {
+                                continue;
+                            }
                             let mid = (x0 + x1) / 2.0;
                             let mut path = PathBuilder::fill();
                             path.move_to(point(px(x0), px(ly0)));

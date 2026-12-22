@@ -43,7 +43,7 @@ use uuid::Uuid;
 use crate::actions::*;
 use crate::lsp_manager::{LspEvent, LspManager, LspProvider, OpenRequest, ServerKey, ServerStatus};
 use crate::model::model;
-use crate::rope_change::same_text;
+use crate::rope_change::{same_text, shared};
 use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{Column, WorkspaceEvent};
@@ -312,7 +312,7 @@ impl EditorView {
         self._subs.push(cx.on_focus_out(&focus, window, |this, _, _, cx| {
             this.autosave_detached(cx);
         }));
-        self.saved_text = shared_text(&state, &loaded.text, cx);
+        self.saved_text = shared(state.read(cx).text(), &loaded.text);
         self.meta = Some(FileMeta {
             line_ending: loaded.line_ending,
             trailing_newline: loaded.trailing_newline,
@@ -421,7 +421,7 @@ impl EditorView {
             s.set_cursor_position(cursor, window, cx);
             s.set_scroll_offset(scroll, cx);
         });
-        self.saved_text = shared_text(&state, &text, cx);
+        self.saved_text = shared(state.read(cx).text(), &text);
         self.dirty = false;
         self.disk = DiskState::Same;
         self.sync_lsp(&self.text(cx), cx);
@@ -1307,17 +1307,6 @@ impl Render for EditorView {
 /// A language server's position as the editor counts it.
 fn from_lsp(text: &Rope, position: Position) -> Position {
     text.offset_to_position(text.lsp_position_to_offset(&position))
-}
-
-/// `text`, taken from the editor that shows it when they are the same, so the
-/// two share their memory.
-fn shared_text(state: &Entity<EditorState>, text: &str, cx: &App) -> Rope {
-    let shown = state.read(cx).text();
-    if *shown == *text {
-        shown.clone()
-    } else {
-        Rope::from(text)
-    }
 }
 
 /// Whether two paths name the same file (for "already open" checks).

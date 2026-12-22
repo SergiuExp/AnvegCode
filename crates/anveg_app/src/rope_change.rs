@@ -1,11 +1,12 @@
-//! Comparing two versions of an editor's text: whether they differ, and what
-//! to tell a language server.
+//! Comparing two versions of an editor's text: whether they differ, which
+//! lines changed, and what to tell a language server.
 //!
 //! These run for every key typed. A version made by editing another shares
 //! all its memory with it except around the edit, and shared pieces aren't
 //! read at all, so the cost hardly grows with the file.
 
 use anveg_lsp::lsp_types::{Range, TextDocumentContentChangeEvent};
+use anveg_core::side_diff::LineEdit;
 use gpui_kit::component::Rope;
 use gpui_kit::component::input::RopeExt as _;
 
@@ -15,9 +16,45 @@ pub fn same_text(a: &Rope, b: &Rope) -> bool {
     a.len() == b.len() && common_len(a.chunks(), b.chunks(), false) == a.len()
 }
 
-/// The single-range change that turns `old` into `new` (common start and end
-/// removed), for incremental `didChange`.
-pub fn incremental_change(old: &Rope, new: &Rope) -> TextDocumentContentChangeEvent {
+/// `text` as a rope; the one `shown` in an editor when that is the same, so
+/// that they share their memory.
+pub fn shared(shown: &Rope, text: &str) -> Rope {
+    if *shown == *text { shown.clone() } else { Rope::from(text) }
+}
+
+/// The lines `range` (counted from 0, their endings included).
+pub fn lines(text: &Rope, range: std::ops::Range<usize>) -> String {
+    text.slice(line_bytes(text, range)).to_string()
+}
+
+/// The bytes of the lines `range`.
+pub fn line_bytes(text: &Rope, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    text.line_start_offset(range.start)..text.line_start_offset(range.end)
+}
+
+/// The lines that differ between `old` and `new`: everything between the
+/// first and the last change.
+pub fn line_edit(old: &Rope, new: &Rope) -> LineEdit {
+    let (start, end) = common_ends(old, new);
+    let (old_end, new_end) = (old.len() - end, new.len() - end);
+    let starts_line = |text: &Rope, at: usize| at == 0 || text.byte(at - 1) == b'\n';
+    // In the middle of a line in either one, that line changed too.
+    let whole = starts_line(old, old_end) && starts_line(new, new_end);
+    let line_after = |text: &Rope, at: usize| {
+        // At the end of a text that ends in a newline there is no line.
+        let none = at == text.len() && starts_line(text, at);
+        text.offset_to_point(at).row + usize::from(!whole && !none)
+    };
+    LineEdit {
+        start: old.offset_to_point(start).row,
+        old_end: line_after(old, old_end),
+        new_end: line_after(new, new_end),
+    }
+}
+
+/// How many bytes two texts have in common at their start, and after that at
+/// their end. Never splits a character.
+fn common_ends(old: &Rope, new: &Rope) -> (usize, usize) {
     let mut start = common_len(old.chunks(), new.chunks(), false);
     // Two different characters can share their first bytes.
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
@@ -32,6 +69,13 @@ pub fn incremental_change(old: &Rope, new: &Rope) -> TextDocumentContentChangeEv
     while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
         end -= 1;
     }
+    (start, end)
+}
+
+/// The single-range change that turns `old` into `new` (common start and end
+/// removed), for incremental `didChange`.
+pub fn incremental_change(old: &Rope, new: &Rope) -> TextDocumentContentChangeEvent {
+    let (start, end) = common_ends(old, new);
     TextDocumentContentChangeEvent {
         range: Some(Range {
             start: old.offset_to_lsp_position(start),
@@ -132,6 +176,39 @@ mod tests {
         }
         check("", "new");
         check("old", "");
+    }
+
+    #[test]
+    fn changed_lines() {
+        let edit = |old: &str, new: &str| {
+            let (a, b) = (Rope::from(old), Rope::from(new));
+            let e = line_edit(&a, &b);
+            // The lines around it are the same, and it is within the texts.
+            let (l, r): (Vec<_>, Vec<_>) =
+                (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+            assert_eq!(l[..e.start], r[..e.start], "{old:?} {new:?} {e:?}");
+            assert_eq!(l[e.old_end..], r[e.new_end..], "{old:?} {new:?} {e:?}");
+            assert_eq!(lines(&b, e.start..e.new_end), r[e.start..e.new_end].concat());
+            (e.start, e.old_end, e.new_end)
+        };
+        assert_eq!(edit("a\nb\nc\n", "a\nbx\nc\n"), (1, 2, 2));
+        assert_eq!(edit("a\nb\nc\n", "a\nb\n\nc\n"), (2, 2, 3));
+        assert_eq!(edit("a\nb\nc\n", "a\nc\n"), (1, 2, 1));
+        assert_eq!(edit("a\nb\n", "a\nb\nc"), (2, 2, 3));
+        // The last line gets its newline.
+        assert_eq!(edit("a\nb", "a\nb\n"), (1, 2, 2));
+        assert_eq!(edit("", "a\nb\n"), (0, 0, 2));
+        assert_eq!(edit("a\nb", ""), (0, 2, 0));
+        let mut seed: u64 = 3;
+        for _ in 0..20_000 {
+            let mut text = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let n = (seed >> 33) as usize;
+                (0..n % 8).map(|i| ["a", "\n", "é", "\n", "b\n", "\r"][(n >> (3 * i + 4)) % 6]).collect::<String>()
+            };
+            let (old, new) = (text(), text());
+            edit(&old, &new);
+        }
     }
 
     #[test]
