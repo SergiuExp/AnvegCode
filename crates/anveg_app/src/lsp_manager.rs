@@ -491,7 +491,7 @@ impl LspManager {
             text_document: lsp_types::TextDocumentIdentifier {
                 uri: anveg_lsp::path_to_uri(path)?,
             },
-            position: text.offset_to_position(offset),
+            position: text.offset_to_lsp_position(offset),
         })
     }
 

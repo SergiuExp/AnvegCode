@@ -38,8 +38,25 @@ def read():
 
 def offset(text, pos):
     lines = text.split("\n")
+    if pos["line"] >= len(lines):
+        return len(text)
     o = sum(len(l) + 1 for l in lines[: pos["line"]])
-    return o + pos["character"]
+    # Positions count UTF-16 units.
+    line = lines[pos["line"]].encode("utf-16-le")
+    return o + len(line[: 2 * pos["character"]].decode("utf-16-le", "ignore"))
+
+
+def units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def word_at(text, o):
+    a = b = o
+    while a > 0 and (text[a - 1].isalnum() or text[a - 1] == "_"):
+        a -= 1
+    while b < len(text) and (text[b].isalnum() or text[b] == "_"):
+        b += 1
+    return text[a:b]
 
 
 def apply(text, change):
@@ -57,7 +74,8 @@ def diagnose(uri):
         c = line.find("bad")
         if c >= 0:
             diags.append({
-                "range": {"start": {"line": i, "character": c}, "end": {"line": i, "character": c + 3}},
+                "range": {"start": {"line": i, "character": units(line[:c])},
+                          "end": {"line": i, "character": units(line[:c]) + 3}},
                 "severity": 1,
                 "message": "bad word",
                 "source": "fake",
@@ -97,19 +115,23 @@ while True:
     elif method == "textDocument/completion":
         send({"jsonrpc": "2.0", "id": mid, "result": [{"label": "alpha"}, {"label": "beta"}]})
     elif method == "textDocument/hover":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "**hover**"}}})
+        text = docs.get(params["textDocument"]["uri"], "")
+        word = word_at(text, offset(text, params["position"]))
+        send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "**hover** " + word}}})
     elif method == "textDocument/definition":
         uri = params["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": {
             "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}]})
     elif method == "textDocument/formatting":
         uri = params["textDocument"]["uri"]
-        text = docs.get(uri, "")
-        new = "\n".join(l.rstrip() for l in text.split("\n"))
-        lines = text.split("\n")
-        send({"jsonrpc": "2.0", "id": mid, "result": [{"range": {
-            "start": {"line": 0, "character": 0},
-            "end": {"line": len(lines) - 1, "character": len(lines[-1])}}, "newText": new}]})
+        # One edit per line, all relative to the text as it is now.
+        edits = []
+        for i, line in enumerate(docs.get(uri, "").split("\n")):
+            if line != line.rstrip():
+                edits.append({"range": {
+                    "start": {"line": i, "character": units(line.rstrip())},
+                    "end": {"line": i, "character": units(line)}}, "newText": ""})
+        send({"jsonrpc": "2.0", "id": mid, "result": edits})
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": mid, "result": None})
     elif method == "exit":

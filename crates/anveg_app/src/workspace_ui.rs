@@ -22,7 +22,7 @@ use crate::git_panel::{GitPanel, Uncommitted};
 use crate::github::GitHubPanel;
 use crate::project_window::{DialogKind, ProjectWindow, Tab, TermSlot};
 use crate::ui::Colors;
-use crate::workspace::{ButtonStyle, Prompt};
+use crate::workspace::{ButtonStyle, Column, Prompt};
 
 impl ProjectWindow {
     /// The project's folders: the main folder, then the extra ones.
@@ -368,7 +368,7 @@ impl ProjectWindow {
                     };
                     this.close_find(window, cx);
                     if let Some((path, line, column)) = open {
-                        this.open_file(path, line, column, window, cx);
+                        this.open_file(path, line, column.map(Column::Chars), window, cx);
                     }
                 });
                 self.push_long_subscription(sub);
@@ -742,7 +742,7 @@ impl ProjectWindow {
         roots.extend(self.roots(cx));
         let home = std::env::var_os("HOME").map(PathBuf::from);
         match anveg_core::files::resolve_link(link, &roots, home.as_deref()) {
-            Some(path) => self.open_file(path, link.line, link.column, window, cx),
+            Some(path) => self.open_file(path, link.line, link.column.map(Column::Chars), window, cx),
             None => self.toast(format!("No file named {}", link.path), cx),
         }
     }

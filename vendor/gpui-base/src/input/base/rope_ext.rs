@@ -197,6 +197,17 @@ pub trait RopeExt {
     /// The column is in characters.
     fn offset_to_position(&self, offset: usize) -> Position;
 
+    /// Anveg patch: get the byte offset from a language server's [`Position`].
+    ///
+    /// The column is in UTF-16 units, so an emoji counts as two. A position
+    /// past the end of its line or of the text is moved back to it.
+    fn lsp_position_to_offset(&self, position: &Position) -> usize;
+
+    /// Anveg patch: get the [`Position`] to send to a language server.
+    ///
+    /// The column is in UTF-16 units.
+    fn offset_to_lsp_position(&self, offset: usize) -> Position;
+
     /// Get point (row, column) from the given byte offset.
     ///
     /// The column is in bytes.
@@ -339,6 +350,23 @@ impl RopeExt for Rope {
         let line = self.slice_line(point.row);
         let offset = line.utf16_to_byte_idx(line.byte_to_utf16_idx(point.column));
         let character = line.slice(..offset).chars().count();
+        Position::new(point.row as u32, character as u32)
+    }
+
+    fn lsp_position_to_offset(&self, position: &Position) -> usize {
+        let row = position.line as usize;
+        if row >= self.lines_len() {
+            return self.len();
+        }
+        let line = self.slice_line(row);
+        self.line_start_offset(row)
+            + line.utf16_to_byte_idx((position.character as usize).min(line.len_utf16()))
+    }
+
+    fn offset_to_lsp_position(&self, offset: usize) -> Position {
+        let point = self.offset_to_point(offset);
+        let line = self.slice_line(point.row);
+        let character = line.byte_to_utf16_idx(point.column.min(line.len()));
         Position::new(point.row as u32, character as u32)
     }
 
@@ -562,6 +590,32 @@ mod tests {
             rope.offset_to_position("a 中文🎉".len()),
             Position::new(0, 5)
         );
+    }
+
+    #[test]
+    fn test_lsp_position() {
+        let text = "a 中文🎉 test\nRope 🎉\n";
+        let rope = Rope::from(text);
+        for (line, character, offset) in [
+            (0, 0, 0),
+            (0, 4, "a 中文".len()),
+            (0, 6, "a 中文🎉".len()),
+            (0, 7, "a 中文🎉 ".len()),
+            (1, 5, "a 中文🎉 test\nRope ".len()),
+            (1, 7, "a 中文🎉 test\nRope 🎉".len()),
+            (2, 0, text.len()),
+        ] {
+            let position = Position::new(line, character);
+            assert_eq!(rope.lsp_position_to_offset(&position), offset);
+            assert_eq!(rope.offset_to_lsp_position(offset), position);
+        }
+        // Past the end of a line and of the text.
+        let end = rope.lsp_position_to_offset(&Position::new(0, u32::MAX));
+        assert_eq!(end, "a 中文🎉 test".len());
+        assert_eq!(rope.lsp_position_to_offset(&Position::new(9, 0)), text.len());
+        // Inside an emoji: before or after it, never in the middle.
+        let inside = rope.lsp_position_to_offset(&Position::new(0, 5));
+        assert!(text.is_char_boundary(inside));
     }
 
     #[test]

@@ -176,13 +176,13 @@ impl InputBaseState<EditorMode> {
             match edit {
                 lsp_types::CompletionTextEdit::Edit(edit) => {
                     new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.range.start)
-                        ..self.text.position_to_offset(&edit.range.end);
+                    range = self.text.lsp_position_to_offset(&edit.range.start)
+                        ..self.text.lsp_position_to_offset(&edit.range.end);
                 }
                 lsp_types::CompletionTextEdit::InsertAndReplace(edit) => {
                     new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.replace.start)
-                        ..self.text.position_to_offset(&edit.replace.end);
+                    range = self.text.lsp_position_to_offset(&edit.replace.start)
+                        ..self.text.lsp_position_to_offset(&edit.replace.end);
                 }
             }
         } else if let Some(insert_text) = item.insert_text.as_ref() {

@@ -5,7 +5,7 @@
 //! all its memory with it except around the edit, and shared pieces aren't
 //! read at all, so the cost hardly grows with the file.
 
-use anveg_lsp::lsp_types::{Position, Range, TextDocumentContentChangeEvent};
+use anveg_lsp::lsp_types::{Range, TextDocumentContentChangeEvent};
 use gpui_kit::component::Rope;
 use gpui_kit::component::input::RopeExt as _;
 
@@ -34,8 +34,8 @@ pub fn incremental_change(old: &Rope, new: &Rope) -> TextDocumentContentChangeEv
     }
     TextDocumentContentChangeEvent {
         range: Some(Range {
-            start: position(old, start),
-            end: position(old, old.len() - end),
+            start: old.offset_to_lsp_position(start),
+            end: old.offset_to_lsp_position(old.len() - end),
         }),
         range_length: None,
         text: new.slice(start..new.len() - end).to_string(),
@@ -87,19 +87,10 @@ fn common_len<'a>(
     }
 }
 
-/// The LSP position (line, UTF-16 column) of byte `offset`. The editor's own
-/// `offset_to_position` counts characters instead.
-fn position(text: &Rope, offset: usize) -> Position {
-    let line = text.offset_to_point(offset).row;
-    Position {
-        line: line as u32,
-        character: text.slice(text.line_start_offset(line)..offset).len_utf16() as u32,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anveg_lsp::lsp_types::Position;
 
     /// Apply a change the way a server does.
     fn apply(old: &str, change: &TextDocumentContentChangeEvent) -> String {

@@ -140,19 +140,31 @@ impl Lsp {
 
 impl InputBaseState<EditorMode> {
     /// Apply a list of [`lsp_types::TextEdit`] to mutate the text.
+    ///
+    /// Anveg patch: as the protocol defines them, all the ranges refer to the
+    /// text before any of the edits, and inserts at one place keep their
+    /// order. Overlapping edits aren't allowed there; such a list is ignored
+    /// rather than garbling the text.
     pub fn apply_lsp_edits(
         &mut self,
         text_edits: &Vec<lsp_types::TextEdit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for edit in text_edits {
-            let start = self.text.position_to_offset(&edit.range.start);
-            let end = self.text.position_to_offset(&edit.range.end);
-
-            let range_utf16 = self.range_to_utf16(&(start..end));
-            self.replace_text_in_range_silent(Some(range_utf16), &edit.new_text, window, cx);
+        let mut edits: Vec<_> = text_edits
+            .iter()
+            .map(|edit| {
+                let start = self.text.lsp_position_to_offset(&edit.range.start);
+                let end = self.text.lsp_position_to_offset(&edit.range.end);
+                (start..end.max(start), edit.new_text.as_str())
+            })
+            .collect();
+        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        if edits.windows(2).any(|pair| pair[1].0.start < pair[0].0.end) {
+            tracing::warn!("ignored overlapping edits from the language server");
+            return;
         }
+        self.replace_sorted_ranges_silent(&edits, window, cx);
     }
 }
 

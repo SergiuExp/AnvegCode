@@ -69,8 +69,8 @@ impl Lsp {
                     return None;
                 }
 
-                let start = text.position_to_offset(&range.start);
-                let end = text.position_to_offset(&range.end);
+                let start = text.lsp_position_to_offset(&range.start);
+                let end = text.lsp_position_to_offset(&range.end);
                 if start >= end {
                     return None;
                 }

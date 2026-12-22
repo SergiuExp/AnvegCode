@@ -28,7 +28,7 @@ use gpui_cn::prelude::*;
 use gpui_cn::{Input, InputEvent, InputState};
 use gpui_kit::component::Rope;
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent as EditorEvent, Position, TabSize,
+    Editor, EditorState, InputEvent as EditorEvent, Position, RopeExt as _, TabSize,
 };
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::text::TextView;
@@ -46,7 +46,7 @@ use crate::model::model;
 use crate::rope_change::same_text;
 use crate::task_list::TaskList;
 use crate::ui::Colors;
-use crate::workspace::WorkspaceEvent;
+use crate::workspace::{Column, WorkspaceEvent};
 
 /// How long after the last edit an autosave happens.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
@@ -90,7 +90,7 @@ pub struct EditorView {
     lsp_status: Option<ServerStatus>,
     problems_open: bool,
     goto: Option<Entity<InputState>>,
-    pending_jump: Option<(u32, Option<u32>)>,
+    pending_jump: Option<(u32, Option<Column>)>,
     focus: FocusHandle,
     saving: bool,
     /// How many writes were started: a disk check that began before one
@@ -721,17 +721,21 @@ impl EditorView {
     // -----------------------------------------------------------------
 
     /// Put the cursor on 1-based `line` (and column).
-    pub fn jump_to(&mut self, line: u32, column: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn jump_to(&mut self, line: u32, column: Option<Column>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.state.clone() else {
             self.pending_jump = Some((line, column));
             return;
         };
         state.update(cx, |s, cx| {
-            s.set_cursor_position(
-                Position::new(line.saturating_sub(1), column.unwrap_or(1).saturating_sub(1)),
-                window,
-                cx,
-            );
+            let line = line.saturating_sub(1);
+            let position = match column {
+                None => Position::new(line, 0),
+                Some(Column::Chars(column)) => Position::new(line, column.saturating_sub(1)),
+                Some(Column::Utf16(column)) => {
+                    from_lsp(s.text(), Position::new(line, column.saturating_sub(1)))
+                }
+            };
+            s.set_cursor_position(position, window, cx);
             s.focus(window, cx);
         });
     }
@@ -748,7 +752,7 @@ impl EditorView {
                         let col = parts.next().and_then(|c| c.trim().parse::<u32>().ok());
                         this.goto = None;
                         if let Some(line) = line {
-                            this.jump_to(line.max(1), col, window, cx);
+                            this.jump_to(line.max(1), col.map(Column::Chars), window, cx);
                         }
                         cx.notify();
                     }
@@ -830,7 +834,7 @@ impl EditorView {
                     cx.emit(WorkspaceEvent::OpenFile {
                         path,
                         line: Some(line),
-                        column: Some(col),
+                        column: Some(Column::Utf16(col)),
                     })
                 });
             }),
@@ -940,7 +944,14 @@ impl EditorView {
                         if let Some(state) = this.state.clone()
                             && !edits.is_empty()
                         {
-                            state.update(cx, |s, cx| s.apply_lsp_edits(&edits, window, cx));
+                            state.update(cx, |s, cx| {
+                                // Stay where the user was, not at an edit.
+                                let cursor = s.cursor_position();
+                                let scroll = s.scroll_offset();
+                                s.apply_lsp_edits(&edits, window, cx);
+                                s.set_cursor_position(cursor, window, cx);
+                                s.set_scroll_offset(scroll, cx);
+                            });
                         }
                     }
                     Err(error) => cx.emit(WorkspaceEvent::Toast(format!("{error:#}").into())),
@@ -1146,6 +1157,7 @@ impl EditorView {
         if diags.is_empty() {
             return None;
         }
+        let text = self.text(cx);
         Some(
             div()
                 .id("problems")
@@ -1154,8 +1166,8 @@ impl EditorView {
                 .border_t_1()
                 .border_color(c.border)
                 .children(diags.into_iter().enumerate().map(|(i, d)| {
-                    let line = d.range.start.line + 1;
-                    let col = d.range.start.character + 1;
+                    let start = from_lsp(&text, d.range.start);
+                    let (line, col) = (start.line + 1, start.character + 1);
                     let severity = match d.severity {
                         Some(lsp_types::DiagnosticSeverity::ERROR) | None => "Error",
                         Some(lsp_types::DiagnosticSeverity::WARNING) => "Warning",
@@ -1170,7 +1182,7 @@ impl EditorView {
                         .hover(|el| el.bg(c.accent.opacity(0.5)))
                         .child(format!("{severity} {line}:{col}  {}", d.message))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.jump_to(line, Some(col), window, cx)
+                            this.jump_to(line, Some(Column::Chars(col)), window, cx)
                         }))
                 }))
                 .into_any_element(),
@@ -1290,6 +1302,11 @@ impl Render for EditorView {
             .children(problems)
             .child(status)
     }
+}
+
+/// A language server's position as the editor counts it.
+fn from_lsp(text: &Rope, position: Position) -> Position {
+    text.offset_to_position(text.lsp_position_to_offset(&position))
 }
 
 /// `text`, taken from the editor that shows it when they are the same, so the

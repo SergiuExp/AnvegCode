@@ -8,6 +8,17 @@ use std::rc::Rc;
 use anveg_core::config::DocKey;
 use gpui_kit::{App, SharedString, Window};
 
+/// A 1-based column in a line. A language server's differs from the editor's
+/// after an emoji.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    /// Counted in characters: what the editor shows, and find results and
+    /// terminal links use.
+    Chars(u32),
+    /// Counted in UTF-16 units: what language servers use.
+    Utf16(u32),
+}
+
 /// A request from a panel or a document to its window.
 #[derive(Clone)]
 pub enum WorkspaceEvent {
@@ -15,7 +26,7 @@ pub enum WorkspaceEvent {
     OpenFile {
         path: PathBuf,
         line: Option<u32>,
-        column: Option<u32>,
+        column: Option<Column>,
     },
     /// Open (or show) a document tab.
     OpenDoc(DocKey),

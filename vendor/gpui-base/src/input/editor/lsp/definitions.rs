@@ -83,8 +83,8 @@ impl InputBaseState<EditorMode> {
                 } else {
                     if let Some(location) = locations.first() {
                         if let Some(range) = location.origin_selection_range {
-                            let start = editor.text.position_to_offset(&range.start);
-                            let end = editor.text.position_to_offset(&range.end);
+                            let start = editor.text.lsp_position_to_offset(&range.start);
+                            let end = editor.text.lsp_position_to_offset(&range.end);
                             symbol_range = start..end;
                         }
                     }
@@ -194,8 +194,8 @@ impl InputBaseState<EditorMode> {
         } else {
             // Move to the location.
             let target_range = location.target_selection_range;
-            let start = self.text.position_to_offset(&target_range.start);
-            let end = self.text.position_to_offset(&target_range.end);
+            let start = self.text.lsp_position_to_offset(&target_range.start);
+            let end = self.text.lsp_position_to_offset(&target_range.end);
 
             self.move_to(start, None, cx);
             self.select_to(end, cx);

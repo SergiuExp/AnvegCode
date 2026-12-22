@@ -76,8 +76,8 @@ impl Lsp {
             return Vec::new();
         }
 
-        let visible_start = text.offset_to_position(visible_range.start);
-        let visible_end = text.offset_to_position(visible_range.end);
+        let visible_start = text.offset_to_lsp_position(visible_range.start);
+        let visible_end = text.offset_to_lsp_position(visible_range.end);
 
         // Cache is sorted by `range.start`. A token can only touch the
         // viewport if its start is before `visible_end` (upper bound) and it
@@ -93,8 +93,8 @@ impl Lsp {
         self.semantic_tokens[lo..hi]
             .iter()
             .filter_map(|(range, name)| {
-                let start = text.position_to_offset(&range.start);
-                let end = text.position_to_offset(&range.end);
+                let start = text.lsp_position_to_offset(&range.start);
+                let end = text.lsp_position_to_offset(&range.end);
                 if start >= end || start >= visible_range.end || end <= visible_range.start {
                     return None;
                 }

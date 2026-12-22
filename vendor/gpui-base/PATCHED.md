@@ -1,6 +1,6 @@
 # gpui-base 0.8.1, patched for Anveg Code
 
-This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the five changes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
+This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the seven changes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
 
 ## The changes
 
@@ -54,6 +54,22 @@ The patch counts the blinks since the last focus, key or caret move. After `IDLE
 
 Test: `an_idle_cursor_stays_on_until_the_next_input` in the same file. All 1499 tests in the crate pass with the five patches.
 
+### 6. Positions from and to a language server
+
+The Language Server Protocol counts columns in UTF-16 units, where an emoji is two. The editor counted characters, so after an emoji every range from a server was off: format edits and completions replaced the wrong text, and problem marks were drawn in the wrong place.
+
+`src/input/base/rope_ext.rs` has two new methods, `lsp_position_to_offset` and `offset_to_lsp_position`. The code in `src/input/editor/lsp/` and `src/input/editor/diagnostics.rs` uses them. Other positions (`cursor_position`, `set_cursor_position`) still count characters.
+
+Test: `test_lsp_position` in `rope_ext.rs`.
+
+### 7. Several edits from a language server
+
+`apply_lsp_edits` in `src/input/editor/lsp/mod.rs` applied a list of edits one after the other, but the protocol's ranges all refer to the text before any of them. When an edit changed the length, the ones after it landed in the wrong place and garbled the text.
+
+The patch works out all the ranges first and applies them from the end, as one undo step (`replace_sorted_ranges_silent` in `src/input/base/state.rs`). Inserts at one place keep their order. Overlapping edits, which the protocol forbids, are ignored.
+
+Test: `test_lsp_edits_refer_to_the_original_text` in `state.rs`. All 1501 tests in the crate pass with the seven patches.
+
 ## Removing it
 
 gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
@@ -65,3 +81,4 @@ gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats ea
 6. check that opening and closing the Find bar in a scrolled file leaves the text where it is;
 7. the app's blame (right-click in a file ▸ Show Blame) needs `set_gutter_labels` and `gutter_label_at` or an equivalent; keep this patch, or move blame to the new version's own gutter API if it has one.
 8. check that the caret stops blinking about 10 seconds after the last key, and that `scripts/measure-idle.sh` shows no CPU use then.
+9. check that Format works on a file with emoji and with several edits; the app uses `lsp_position_to_offset` and `offset_to_lsp_position`.

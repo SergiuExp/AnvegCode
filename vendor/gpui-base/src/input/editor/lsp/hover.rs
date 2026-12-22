@@ -65,8 +65,8 @@ impl InputBaseState<EditorMode> {
                 match result {
                     Some(hover) => {
                         if let Some(range) = hover.range {
-                            let start = editor.text.position_to_offset(&range.start);
-                            let end = editor.text.position_to_offset(&range.end);
+                            let start = editor.text.lsp_position_to_offset(&range.start);
+                            let end = editor.text.lsp_position_to_offset(&range.end);
                             symbol_range = start..end;
                         }
                         editor.extras.hover_popover = Some(HoverPopoverState {

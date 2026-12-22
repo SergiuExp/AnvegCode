@@ -24,7 +24,7 @@ use crate::editor_view::EditorView;
 use crate::image_view::ImageView;
 use crate::github::{CreatePrView, LogView, PrView, RunView};
 use crate::project_window::{ProjectWindow, Tab};
-use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
+use crate::workspace::{ButtonStyle, Column, Prompt, WorkspaceEvent};
 
 /// A loaded document view.
 #[derive(Clone)]
@@ -212,7 +212,7 @@ impl ProjectWindow {
         &mut self,
         path: PathBuf,
         line: Option<u32>,
-        column: Option<u32>,
+        column: Option<Column>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

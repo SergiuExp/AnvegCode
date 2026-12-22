@@ -4231,6 +4231,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.silent_replace_text = false;
     }
 
+    /// Anveg patch: apply `edits`, sorted and disjoint ranges of the current
+    /// text, as one undo step.
+    pub(crate) fn replace_sorted_ranges_silent(
+        &mut self,
+        edits: &[(Range<usize>, &str)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.begin_transaction();
+        // From the end, so the ranges still to come stay right.
+        for (range, new_text) in edits.iter().rev() {
+            let range = self.range_to_utf16(range);
+            self.replace_text_in_range_silent(Some(range), new_text, window, cx);
+        }
+        self.undo_manager.commit_transaction();
+    }
+
     /// Apply a batch of edits as one atomic history transaction.
     ///
     /// `edits` are `(byte range in the current pre-edit document, replacement)`
@@ -8651,6 +8668,75 @@ mod tests {
                 assert_eq!(s.value(), "X bbb Y");
             });
         });
+    }
+
+    /// Anveg patch: ranges from a language server count UTF-16 units and all
+    /// refer to the text before any of the edits.
+    #[gpui::test]
+    fn test_lsp_edits_refer_to_the_original_text(cx: &mut TestAppContext) {
+        let edit = |start: (u32, u32), end: (u32, u32), text: &str| lsp_types::TextEdit {
+            range: lsp_types::Range::new(
+                Position::new(start.0, start.1),
+                Position::new(end.0, end.1),
+            ),
+            new_text: text.to_string(),
+        };
+        let cases = [
+            // After an emoji: two units, one character.
+            ("a😀 bad x", vec![edit((0, 4), (0, 7), "good")], "a😀 good x"),
+            // Several edits that change the length, in either order.
+            (
+                "a  b  c\nd  e",
+                vec![
+                    edit((0, 1), (0, 3), " "),
+                    edit((0, 4), (0, 6), "\n"),
+                    edit((1, 1), (1, 3), "-----"),
+                ],
+                "a b\nc\nd-----e",
+            ),
+            (
+                "a  b  c",
+                vec![edit((0, 4), (0, 6), "___"), edit((0, 1), (0, 3), "")],
+                "ab___c",
+            ),
+            // Inserts at one place keep their order, before a replacement there.
+            (
+                "xyz",
+                vec![
+                    edit((0, 1), (0, 1), "1"),
+                    edit((0, 1), (0, 1), "2"),
+                    edit((0, 1), (0, 2), "Y"),
+                ],
+                "x12Yz",
+            ),
+            // The whole text, with an end past the last line.
+            ("one 😀\ntwo", vec![edit((0, 0), (9, 0), "new")], "new"),
+        ];
+        let overlap = vec![edit((0, 0), (0, 2), "1"), edit((0, 1), (0, 3), "2")];
+        let view = InputView::build_editor(cx, |state| state.default_value("abc"));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| {
+            view.input.update(cx, |s, cx| {
+                s.apply_lsp_edits(&overlap, window, cx);
+                assert_eq!(s.value(), "abc");
+            });
+        });
+        for (before, edits, after) in cases {
+            let view = InputView::build_editor(cx, move |state| state.default_value(before));
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            let input = view.input;
+            cx.update(|window, cx| {
+                input.update(cx, |s, cx| {
+                    s.apply_lsp_edits(&edits, window, cx);
+                    assert_eq!(s.value(), after);
+                    // One step to undo.
+                    s.undo(&Undo, window, cx);
+                    assert_eq!(s.value(), before);
+                    s.redo(&Redo, window, cx);
+                    assert_eq!(s.value(), after);
+                });
+            });
+        }
     }
 
     /// A multi-edit change reaches the highlighter once, with every edit in

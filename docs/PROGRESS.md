@@ -2771,10 +2771,35 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 - In the app with a large file: the unsaved mark, autosave, undo back to the saved text, reload after an outside change, the server's problem marks on the right line, blame with an unsaved line.
 
 **Not done**
-- The editor sends completion, hover and definition positions counted in characters, while servers count UTF-16 units. After an emoji on the same line, those requests point one place too early. It was like this before.
+- The editor counts characters in positions for language servers, while servers count UTF-16 units (fixed next, below).
 - The split diff and the merge view still copy their text on each key.
 
 **Manual checks (Mac)**
 - [ ] Open a source file of several MB and type quickly, near the top and in the middle: no lag.
 - [ ] Fold arrows, colors and problem marks stay on the right lines while typing, pasting and undoing.
 - [ ] Undo to the saved text: the unsaved dot goes away.
+
+---
+
+## Language servers: emoji, and formats with several edits (2026-12-22)
+
+**Fixed**
+- After an emoji on the same line, completion, hover and go to definition asked about a place too early, and what the server sent back was misplaced too. Problem marks were off, and Format or an accepted completion could replace the wrong text: `a😀 bad x` became `a😀 bgoodx`.
+- Format scrambled the text when the server sent several edits and an earlier one changed the length, with or without emoji. Each edit was applied to the result of the ones before it, but servers mean the original text.
+- Both are in gpui-base's editor (`vendor/gpui-base/PATCHED.md`, 6 and 7).
+
+**Also**
+- Format is one step to undo, and keeps the caret's line and column and the scroll position.
+- The problem list shows the same column as the status bar, and clicking a problem goes to it. Go to definition in another file lands on the right column too (`Column` in `workspace.rs`).
+- `scripts/fake-lsp` counts UTF-16 like real servers, sends one format edit per line, and its hover names the word.
+
+**Verified**
+- New tests in gpui-base for both; each failed before its fix. All 1501 tests in the crate pass.
+- In the app, with three emoji before the word: the mark under it, hover, the problem list, Format over four lines, and one undo back to the original.
+
+**Not verified**
+- With a real language server: only with `fake-lsp`.
+
+**Manual checks (Mac)**
+- [ ] In a Rust, Go or TypeScript file with an emoji in a string: completion, hover and ⌘-click after it on the same line.
+- [ ] ⌥⇧F on a badly formatted file: the result matches the formatter's own, and one ⌘Z brings the old text back.

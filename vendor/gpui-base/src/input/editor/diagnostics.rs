@@ -203,8 +203,8 @@ impl DiagnosticSet {
 
     pub fn push(&mut self, diagnostic: impl Into<Diagnostic>) {
         let diagnostic = diagnostic.into();
-        let start = self.text.position_to_offset(&diagnostic.range.start);
-        let end = self.text.position_to_offset(&diagnostic.range.end);
+        let start = self.text.lsp_position_to_offset(&diagnostic.range.start);
+        let end = self.text.lsp_position_to_offset(&diagnostic.range.end);
 
         self.diagnostics.push(
             DiagnosticEntry {
