@@ -2706,7 +2706,7 @@ The owner asked for CPU use near zero when idle, and less memory. Measured first
 - Typing on the last, empty line of Cargo.toml with pauses for autosave: saved each time, no notice. A change from outside was then still loaded.
 
 **Not done**
-- On macOS GPUI asks for a frame at every screen refresh while a window is visible, even with nothing to draw. Fixing that needs a patch to `gpui-pre-macos` 0.3.10 (0.3.11 and later have a hook for it, but gpui-cn 0.9.0 needs the older one). Measure first.
+- On macOS GPUI asks for a frame at every screen refresh while a window is visible, even with nothing to draw (done next, below).
 - The whole text is copied on every key in the editor; finished tasks are kept until their view closes.
 - The terminal's cursor blink setting (off by default) still blinks without end.
 
@@ -2717,3 +2717,28 @@ The owner asked for CPU use near zero when idle, and less memory. Measured first
 - [ ] With the Files tab open, change a file in a closed subfolder from a terminal: the folder's colour changes.
 - [ ] Run a build with the Git tab open: the panel stays calm, and a real change still shows.
 - [ ] Type on the last line of a file, pausing: no "changed on disk". Change the file in another editor while it has unsaved edits: the notice shows.
+
+---
+
+## An idle window stops asking for frames (macOS) (2026-12-22)
+
+The follow-up to the idle CPU work. On macOS a visible window woke the app at every screen refresh, even with nothing to draw.
+
+**Done**
+- `gpui-pre-macos` 0.3.10 is now a patched copy (`vendor/gpui-pre-macos/PATCHED.md`). After 30 refreshes in a row with nothing to draw (a quarter of a second at 120 Hz, half a second at 60 Hz), the window leaves the display link. Anything that needs a frame joins it again and draws at once.
+- `ANVEG_KEEP_DISPLAY_LINK=1` turns this off, for comparing and for ruling it out.
+- Upgrading GPUI instead isn't possible yet: 0.3.11 and later do this themselves, but gpui-cn 0.9.0 needs gpui-kit 0.8.1, which pins 0.3.10.
+
+**Verified**
+- The pausing rule's two tests pass, and the crate type-checks for macOS. **It has not run on a Mac.**
+- The real app on Linux, with a throwaway copy of GPUI's Linux backend following the same rule: it paused after each burst and stayed paused while idle. It drew again for a file changed from outside, hovering, a menu opening and closing, a key after 14 idle seconds, and terminal output after 4 quiet seconds. No screen was stale. This checks that GPUI asks for every frame it needs; it doesn't check the macOS code.
+
+**Manual checks (Mac)**
+- [ ] Idle CPU with and without the patch: start the app from a terminal, leave it alone for 15 seconds, run `scripts/measure-idle.sh 60`; then again with `ANVEG_KEEP_DISPLAY_LINK=1` set. Note both numbers here.
+- [ ] After a minute idle: the first key, click, scroll and hover respond at once.
+- [ ] A quiet terminal: `sleep 10; echo done` shows without touching the app. A Claude session's output and status keep updating while you only watch.
+- [ ] Resize the window, enter and leave full screen, switch Spaces, minimize and restore, cover and uncover it: never blank or stale.
+- [ ] Move the window between two displays (different refresh rates if possible), unplug one, sleep and wake the Mac: it still draws.
+- [ ] Two windows, one idle and one busy: both respond. Closing a window doesn't crash.
+- [ ] Scrolling and typing are as smooth as before.
+- [ ] If anything looks frozen, try the same with `ANVEG_KEEP_DISPLAY_LINK=1`.
