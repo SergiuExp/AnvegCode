@@ -1,6 +1,6 @@
 # gpui-base 0.8.1, patched for Anveg Code
 
-This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the four changes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
+This is the published `gpui-base` 0.8.1 crate (Apache-2.0, https://github.com/longbridge/gpui-kit), unchanged except for the five changes described here. The workspace's `Cargo.toml` uses it in place of the crates.io copy through `[patch.crates-io]`. It is excluded from the workspace, so the app's lints and tests don't run over it.
 
 ## The changes
 
@@ -46,6 +46,14 @@ The editor's gutter had room for line numbers and fold icons only. The app's bla
 
 The patched code is marked "Anveg patch". Test: `gutter_labels_widen_the_gutter_and_hit_by_line` in `src/input/base/element.rs`. All 1498 tests in the crate pass with the four patches.
 
+### 5. The caret stops blinking when idle
+
+`src/input/base/blink_cursor.rs`: the caret of a focused input blinked forever, and each blink redraws the window, so an app left alone with the caret in an editor never went idle.
+
+The patch counts the blinks since the last focus, key or caret move. After `IDLE_BLINKS` (10 blinks, 10 seconds) the caret stays on, with no timer. The next `pause` or `start`, which every key, click and focus already calls, starts it blinking again. The patched code is marked "Anveg patch".
+
+Test: `an_idle_cursor_stays_on_until_the_next_input` in the same file. All 1499 tests in the crate pass with the five patches.
+
 ## Removing it
 
 gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats each wrap index as the start of the next row. When gpui-kit is upgraded to a version built on such a gpui-base:
@@ -56,3 +64,4 @@ gpui-base 1.0.0 rewrote the selection code: it walks laid-out rows and treats ea
 5. check that typing a word slowly into a file's Find bar (⌘F) keeps every letter;
 6. check that opening and closing the Find bar in a scrolled file leaves the text where it is;
 7. the app's blame (right-click in a file ▸ Show Blame) needs `set_gutter_labels` and `gutter_label_at` or an equivalent; keep this patch, or move blame to the new version's own gutter API if it has one.
+8. check that the caret stops blinking about 10 seconds after the last key, and that `scripts/measure-idle.sh` shows no CPU use then.

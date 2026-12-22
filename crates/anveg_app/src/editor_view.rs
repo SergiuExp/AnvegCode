@@ -89,6 +89,9 @@ pub struct EditorView {
     pending_jump: Option<(u32, Option<u32>)>,
     focus: FocusHandle,
     saving: bool,
+    /// How many writes were started: a disk check that began before one
+    /// may have read the older text.
+    writes: u64,
     /// The pending autosave (restarted by every edit).
     autosave_task: Option<Task<()>>,
     /// Blame in the gutter is on for this tab.
@@ -187,6 +190,7 @@ impl EditorView {
             pending_jump: None,
             focus: cx.focus_handle(),
             saving: false,
+            writes: 0,
             autosave_task: None,
             blame_on: false,
             blame: None,
@@ -355,6 +359,7 @@ impl EditorView {
             return;
         }
         let path = self.path.clone();
+        let writes = self.writes;
         let task = cx.background_spawn(async move {
             if path.exists() {
                 files::load_text(&path).ok()
@@ -371,8 +376,11 @@ impl EditorView {
                         cx.notify();
                     }
                 }
+                // Saved meanwhile: the save's own event checks again.
+                Some(_) if this.writes != writes => {}
                 Some(loaded) => {
-                    if loaded.text == this.saved_text {
+                    let newline = this.meta.as_ref().is_some_and(|m| m.trailing_newline);
+                    if files::is_saved_text(&loaded.text, &this.saved_text, newline) {
                         if this.disk == DiskState::Deleted {
                             this.disk = DiskState::Same;
                             cx.notify();
@@ -648,6 +656,7 @@ impl EditorView {
         let path = self.path.clone();
         let (le, nl) = (meta.line_ending, meta.trailing_newline);
         self.saving = true;
+        self.writes += 1;
         let body = text.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         let disk = cx.background_spawn(async move {

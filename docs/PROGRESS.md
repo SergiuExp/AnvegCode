@@ -20,7 +20,7 @@ Newest entries at the bottom. Each milestone lists what was done, the decisions 
 
 There are no git dependencies: everything comes from crates.io with exact `=` pins, and `Cargo.lock` is committed.
 
-Other notable crates: `ignore` 0.4 (ignore rules in the Files tab and quick open), `nucleo-matcher` 0.3 (fuzzy matching), `similar` 2.7 (Compare), `notify` 8 + `notify-debouncer-full` 0.7 (file watching), `trash` 5, `sysinfo` 0.37 (memory display), and `objc2` 0.6 / `objc2-app-kit` / `objc2-user-notifications` 0.3 (Dock badge, notifications; macOS only).
+Other notable crates: `ignore` 0.4 (ignore rules in the Files tab and quick open), `nucleo-matcher` 0.3 (fuzzy matching), `similar` 2.7 (Compare), `notify` 8 (file watching), `trash` 5, `sysinfo` 0.37 (memory display), and `objc2` 0.6 / `objc2-app-kit` / `objc2-user-notifications` 0.3 (Dock badge, notifications; macOS only).
 
 ---
 
@@ -2677,3 +2677,43 @@ The owner asked for blame next to the line numbers. Plan agreed first: author an
 - [ ] A CRLF file and a file without a final newline: unchanged lines keep their commits (not "Not committed").
 - [ ] Light and dark appearance: the label text and bars are readable.
 - [ ] Two tabs of the same repository: blame is on only where it was turned on.
+
+---
+
+## Idle CPU, watcher memory, and a false "changed on disk" (2026-12-22)
+
+The owner asked for CPU use near zero when idle, and less memory. Measured first; these are the changes agreed on.
+
+**Done**
+- **File watching sleeps until something changes.** `notify-debouncer-full` woke every quarter of its delay, forever (about 27 times a second for the app and 20 for each open project). It's replaced by `anveg_core::debounce`: a thread that waits on a channel, then hands over one batch per delay. The dependency is gone.
+- **No more scan of the whole project on macOS.** That library also walked every file under a recursive watch, on the UI thread, and kept the list in memory, to match up renames the app doesn't use. A Linux benchmark of that walk over this repository (88,000 files) took 0.3–1.5 s and 24 MB.
+- **The caret stops blinking after 10 seconds** without a key, a click or a focus change, and stays on. Every blink redrew the window. The next key starts it again.
+- **Builds no longer run `git status` over and over.** `git status` now also reports what git ignores, and the Git panel skips changes there (`target/`, `node_modules/`, log files). The first change in a new ignored folder still causes one refresh.
+- **Fixed: "This file changed on disk" after the app's own save.** Typing on the last, empty line of a file saved it with a final newline the editor's text didn't have, so the app took its own save for someone else's edit, and autosave stopped. A disk check that overlaps a save is now also ignored (the save's own event checks again).
+- **Fixed: one folder watched in two ways.** The system's watcher keeps one mode per path. The Files tab watching a repository's top folder replaced the Git panel's watch of everything below it, or removed it when it stopped. A path now has one watch, in the widest mode any subscription needs.
+- When the system reports lost events, every subscriber looks again.
+
+**Code**
+- `anveg_core::debounce` (new, three tests), used by `fswatch.rs` and `watcher.rs`. `fswatch.rs`: `Watched` counts per path; test `a_flat_watch_leaves_a_recursive_one_alone`.
+- `anveg_core::git`: `Ignored` in `Status`, from `--ignored=matching` (a folder with a tracked file in it isn't listed, so its files still count). Test `status_knows_what_is_ignored`.
+- `anveg_core::files::is_saved_text`, with a test; `EditorView::writes`.
+- gpui-base patch 5 (`vendor/gpui-base/PATCHED.md`): `IDLE_BLINKS`. Test `an_idle_cursor_stays_on_until_the_next_input`; all 1499 crate tests pass.
+
+**Verified (sandbox, Xvfb, debug build; drawing is done by the CPU there, so it costs far more than on a Mac)**
+- Watcher threads: 0 wake-ups a second (47 before). The whole app: 65 a second; the rest is GPUI's X11 frame timer, which is Linux only.
+- Caret in the editor: 18% CPU while blinking, 1.7% after it stops, the same as with nothing focused. Typing starts it again.
+- 20 writes to `target/` over 8 s: one refresh. A new file in a closed folder: one refresh, and the folder turned red.
+- Typing on the last, empty line of Cargo.toml with pauses for autosave: saved each time, no notice. A change from outside was then still loaded.
+
+**Not done**
+- On macOS GPUI asks for a frame at every screen refresh while a window is visible, even with nothing to draw. Fixing that needs a patch to `gpui-pre-macos` 0.3.10 (0.3.11 and later have a hook for it, but gpui-cn 0.9.0 needs the older one). Measure first.
+- The whole text is copied on every key in the editor; finished tasks are kept until their view closes.
+- The terminal's cursor blink setting (off by default) still blinks without end.
+
+**Manual checks (Mac)**
+- [ ] `scripts/measure-idle.sh 60` with nothing focused, and with the caret in an editor left alone for 15 seconds: note both numbers here.
+- [ ] The caret blinks after a click or a key, and stays on after about 10 seconds.
+- [ ] Open the Files and Git tabs of a large repository: no pause.
+- [ ] With the Files tab open, change a file in a closed subfolder from a terminal: the folder's colour changes.
+- [ ] Run a build with the Git tab open: the panel stays calm, and a real change still shows.
+- [ ] Type on the last line of a file, pausing: no "changed on disk". Change the file in another editor while it has unsaved edits: the notice shows.

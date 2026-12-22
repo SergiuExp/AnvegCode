@@ -228,6 +228,9 @@ impl Git {
                     "-z",
                     "--branch",
                     "--untracked-files=all",
+                    // The folders that match a rule, without their files:
+                    // for telling which file events don't matter.
+                    "--ignored=matching",
                 ],
             )?
             .check()?;
@@ -1599,6 +1602,35 @@ pub struct RolledBack {
 pub struct Status {
     pub branch: BranchStatus,
     pub entries: Vec<StatusEntry>,
+    pub ignored: Ignored,
+}
+
+/// What git ignores in a repository, relative to it: folders with no
+/// tracked file in them, and single files (at most [`Ignored::MAX_FILES`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ignored {
+    folders: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+}
+
+impl Ignored {
+    /// Past this, a change to an ignored file only costs a `git status`.
+    pub const MAX_FILES: usize = 5_000;
+
+    /// `path` as git prints it: a folder ends in `/`.
+    fn add(&mut self, path: &str) {
+        if let Some(folder) = path.strip_suffix('/') {
+            self.folders.insert(folder.into());
+        } else if self.files.len() < Self::MAX_FILES {
+            self.files.insert(path.into());
+        }
+    }
+
+    /// Whether a change at `rel` can't show in `git status`: an ignored
+    /// file, an ignored folder or anything in one.
+    pub fn covers(&self, rel: &Path) -> bool {
+        self.files.contains(rel) || rel.ancestors().any(|p| self.folders.contains(p))
+    }
 }
 
 /// What `git add` would do for a path (a file, or a folder with what is
@@ -1792,6 +1824,11 @@ pub fn parse_status(bytes: &[u8]) -> Status {
                         section: Section::Conflicts,
                         change: Change::Conflicted,
                     });
+                }
+            }
+            '!' => {
+                if let Some(path) = record.get(2..) {
+                    status.ignored.add(path);
                 }
             }
             '?' => {
@@ -2708,6 +2745,20 @@ mod tests {
         assert!(!cmd.display().contains("sekret"));
         assert!(cmd.extra_env.iter().any(|(k, v)| k == "ANVEG_GIT_TOKEN" && v == "sekret"));
         assert!(format!("{with:?}").contains("Secret(…)") && !format!("{with:?}").contains("sekret"));
+        Ok(())
+    }
+
+    #[test]
+    fn status_knows_what_is_ignored() -> Result<()> {
+        let raw = b"# branch.head main\0? src/new.rs\0! target/\0! pkg/node_modules/\0! debug.log\0";
+        let s = parse_status(raw);
+        assert_eq!(s.entries.len(), 1);
+        for path in ["target", "target/debug/a.o", "pkg/node_modules/x/i.js", "debug.log"] {
+            assert!(s.ignored.covers(Path::new(path)), "{path}");
+        }
+        for path in ["", "src/new.rs", "targets/a", "node_modules/x", "pkg", "src/debug.log"] {
+            assert!(!s.ignored.covers(Path::new(path)), "{path}");
+        }
         Ok(())
     }
 

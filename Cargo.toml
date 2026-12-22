@@ -63,7 +63,6 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 raw-window-handle = "0.6"
 notify = "8.2"
-notify-debouncer-full = "0.7"
 trash = "5"
 ignore = "0.4.25"
 # Find in Files: the query and the file mask (both already in the tree via

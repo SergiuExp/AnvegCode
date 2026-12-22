@@ -16,7 +16,6 @@ tracing.workspace = true
 uuid.workspace = true
 shell-words.workspace = true
 notify.workspace = true
-notify-debouncer-full.workspace = true
 trash.workspace = true
 sysinfo.workspace = true
 tempfile.workspace = true

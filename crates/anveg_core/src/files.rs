@@ -308,6 +308,16 @@ pub fn encode_text(text: &str, line_ending: LineEnding, trailing_newline: bool) 
     body.into_bytes()
 }
 
+/// Whether a file that now reads `on_disk` is what [`save_text`] wrote for
+/// `text` (which may lack the final newline that saving adds).
+pub fn is_saved_text(on_disk: &str, text: &str, trailing_newline: bool) -> bool {
+    on_disk == text
+        || (trailing_newline
+            && !text.is_empty()
+            && !text.ends_with('\n')
+            && on_disk.strip_suffix('\n') == Some(text))
+}
+
 /// Save `text` atomically.
 pub fn save_text(
     path: &Path,
@@ -568,6 +578,27 @@ mod tests {
         let t = load_text(&p)?;
         save_text(&p, "x\ny", t.line_ending, t.trailing_newline)?;
         assert_eq!(std::fs::read(&p)?, b"x\ny\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_that_added_the_final_newline_is_our_own() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let p = tmp.path().join("a.toml");
+        std::fs::write(&p, "a\n")?;
+        let before = load_text(&p)?;
+        // Typed on the empty last line.
+        let typed = "a\nb";
+        save_text(&p, typed, before.line_ending, before.trailing_newline)?;
+        let after = load_text(&p)?;
+        assert_ne!(after.text, typed);
+        assert!(is_saved_text(&after.text, typed, before.trailing_newline));
+        assert!(is_saved_text("a\n", "a\n", true));
+        // Somebody else's changes.
+        assert!(!is_saved_text("a\nc\n", typed, true));
+        assert!(!is_saved_text("a\nb\n\n", typed, true));
+        assert!(!is_saved_text("a\nb\n", typed, false));
+        assert!(!is_saved_text("\n", "", true));
         Ok(())
     }
 

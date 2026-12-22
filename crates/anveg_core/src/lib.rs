@@ -8,6 +8,7 @@ pub mod claude_env;
 pub mod command_icons;
 pub mod commit_messages;
 pub mod config;
+pub mod debounce;
 pub mod files;
 pub mod fswatch;
 pub mod gh;

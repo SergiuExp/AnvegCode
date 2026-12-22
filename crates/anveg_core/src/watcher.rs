@@ -2,8 +2,8 @@
 //!
 //! Each directory is watched non-recursively. Events are debounced by
 //! 200 ms and collapsed into a single "something changed" callback; the
-//! caller then re-scans incrementally. No polling: on macOS this uses
-//! FSEvents.
+//! caller then re-scans incrementally. No polling (see [`crate::debounce`]):
+//! on macOS this uses FSEvents.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -12,40 +12,22 @@ use std::time::Duration;
 
 use anyhow::Result;
 use notify::RecursiveMode;
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+
+use crate::debounce::Debouncer;
 
 /// The debounce delay.
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Watches a set of directories and calls `on_change` after changes.
 pub struct DirWatcher {
-    debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    debouncer: Debouncer,
     watched: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 impl DirWatcher {
     /// Start watching. `on_change` runs on the watcher's thread.
     pub fn new(on_change: impl Fn() + Send + 'static) -> Result<Self> {
-        let debouncer =
-            new_debouncer(
-                DEBOUNCE,
-                None,
-                move |result: DebounceEventResult| match result {
-                    Ok(events) => {
-                        // Reading a transcript (which every refresh does) is
-                        // reported as an access event on Linux; reacting to
-                        // it would refresh forever.
-                        if events.iter().any(|e| is_change(&e.event.kind)) {
-                            on_change();
-                        }
-                    }
-                    Err(errors) => {
-                        for error in errors {
-                            tracing::warn!(%error, "file watcher error");
-                        }
-                    }
-                },
-            )?;
+        let debouncer = Debouncer::new(DEBOUNCE, move |_| on_change())?;
         Ok(Self {
             debouncer,
             watched: Arc::default(),
@@ -84,11 +66,6 @@ impl DirWatcher {
     }
 }
 
-/// Whether an event is a real change (not just a read).
-fn is_change(kind: &notify::EventKind) -> bool {
-    !matches!(kind, notify::EventKind::Access(_))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,12 +89,5 @@ mod tests {
         watcher.set_dirs(&[]);
         assert!(watcher.watched().is_empty());
         Ok(())
-    }
-
-    #[test]
-    fn access_is_not_a_change() {
-        use notify::event::{AccessKind, CreateKind};
-        assert!(!is_change(&notify::EventKind::Access(AccessKind::Any)));
-        assert!(is_change(&notify::EventKind::Create(CreateKind::File)));
     }
 }

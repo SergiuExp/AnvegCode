@@ -8,7 +8,7 @@
 //! focus, and while Claude works in one of its sessions.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anveg_core::config::DocKey;
@@ -16,8 +16,8 @@ use anveg_core::fswatch;
 use anveg_core::gh::{Run, RunState};
 use anveg_core::git_activity::{self, ActivityFile, Entry as Activity, RefChange};
 use anveg_core::git::{
-    self, Branch, Change, Commit, ConflictOp, DeleteError, DiffKind, InProgress, NetworkOp,
-    Section, Stash, StashOp, Status, StatusEntry, Step, Worktree,
+    self, Branch, Change, Commit, ConflictOp, DeleteError, DiffKind, Ignored, InProgress,
+    NetworkOp, Section, Stash, StashOp, Status, StatusEntry, Step, Worktree,
 };
 use anveg_core::process::CancelToken;
 use anveg_core::time::{now_millis, relative};
@@ -50,6 +50,9 @@ mod branches;
 pub struct RepoState {
     pub root: PathBuf,
     pub git_dir: PathBuf,
+    /// What git ignores, as of the last status; the watcher's thread reads
+    /// it to skip changes that can't show.
+    ignored: Arc<RwLock<Arc<Ignored>>>,
     pub status: Option<Status>,
     pub worktrees: Vec<Worktree>,
     pub error: Option<String>,
@@ -233,6 +236,7 @@ impl GitStore {
                     .map(|(root, git_dir)| RepoState {
                         root,
                         git_dir,
+                        ignored: Arc::default(),
                         status: None,
                         worktrees: Vec::new(),
                         error: None,
@@ -264,8 +268,13 @@ impl GitStore {
             let git_dir = repo.git_dir.clone();
             let t = tx.clone();
             let gd = git_dir.clone();
+            let root = repo.root.clone();
+            let ignored = repo.ignored.clone();
             watches.push(service.subscribe(&repo.root, true, move |paths| {
-                if paths.iter().any(|p| matters(p, &gd)) {
+                // A build writing to target/ must not run `git status`
+                // again and again.
+                let ignored = ignored.read().map(|i| i.clone()).unwrap_or_default();
+                if paths.iter().any(|p| matters(p, &gd) && !covers(&ignored, &root, p)) {
                     let _ = t.unbounded_send(());
                 }
             }));
@@ -342,7 +351,10 @@ impl GitStore {
                 for (repo, (status, worktrees, in_progress)) in this.repos.iter_mut().zip(results) {
                     repo.in_progress = in_progress;
                     match status {
-                        Ok(s) => {
+                        Ok(mut s) => {
+                            if let Ok(mut ignored) = repo.ignored.write() {
+                                *ignored = Arc::new(std::mem::take(&mut s.ignored));
+                            }
                             repo.status = Some(s);
                             repo.error = None;
                         }
@@ -421,12 +433,18 @@ fn matters(path: &Path, git_dir: &Path) -> bool {
                 || s == "MERGE_HEAD"
                 || s == "CHERRY_PICK_HEAD"
                 || s == "REVERT_HEAD"
+                || s == "info/exclude"
                 || s.starts_with("rebase-merge")
                 || s.starts_with("rebase-apply")
                 || s.starts_with("refs")
         }
         Err(_) => true,
     }
+}
+
+/// Whether git ignores `path`, in the repository at `root`.
+fn covers(ignored: &Ignored, root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|rel| ignored.covers(rel))
 }
 
 /// After Update Project: your kept changes and the update changed the same

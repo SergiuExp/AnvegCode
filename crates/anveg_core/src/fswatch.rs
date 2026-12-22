@@ -5,12 +5,14 @@
 //! folders (non-recursive), open files (their folder, non-recursive) and
 //! open repositories (recursive). Subscriptions are reference counted per
 //! watched path; dropping a [`Subscription`] unwatches the path when nobody
-//! else needs it.
+//! else needs it. A path is watched once, recursively if any subscription
+//! needs that.
 //!
 //! Bursts (Claude rewriting many files, a build) collapse into one batch per
-//! debounce period, so the CPU does not spin. On macOS this is FSEvents.
+//! debounce period, so the CPU does not spin, and with nothing changing
+//! nothing runs (see [`crate::debounce`]). On macOS this is FSEvents.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -18,7 +20,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use notify::RecursiveMode;
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+
+use crate::debounce::Debouncer;
 
 /// The debounce delay.
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -29,16 +32,74 @@ pub type Callback = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
 struct Sub {
     root: PathBuf,
     recursive: bool,
-    /// The watched (path, recursive) this subscription counts towards.
-    key: Option<(PathBuf, bool)>,
+    /// The watched path this subscription counts towards.
+    target: Option<PathBuf>,
     callback: Callback,
 }
 
 struct Inner {
-    debouncer: Option<Debouncer<notify::RecommendedWatcher, RecommendedCache>>,
+    debouncer: Option<Debouncer>,
     subs: HashMap<u64, Sub>,
-    /// (path, recursive) → how many subscriptions use it.
-    watched: HashMap<(PathBuf, bool), usize>,
+    watched: HashMap<PathBuf, Watched>,
+}
+
+/// One watched path.
+#[derive(Default)]
+struct Watched {
+    /// How many subscriptions need everything below it, and how many only
+    /// its direct children.
+    recursive: usize,
+    flat: usize,
+    /// How it is watched now; `None` when it isn't (it doesn't exist).
+    mode: Option<RecursiveMode>,
+}
+
+impl Watched {
+    fn wanted(&self) -> Option<RecursiveMode> {
+        if self.recursive > 0 {
+            Some(RecursiveMode::Recursive)
+        } else if self.flat > 0 {
+            Some(RecursiveMode::NonRecursive)
+        } else {
+            None
+        }
+    }
+
+    fn count(&mut self, recursive: bool) -> &mut usize {
+        if recursive { &mut self.recursive } else { &mut self.flat }
+    }
+}
+
+impl Inner {
+    /// Watch `path` the way its subscriptions need. The system's watcher
+    /// keeps one mode per path, so this changes it instead of adding to it.
+    fn sync(&mut self, path: &Path) {
+        let Some(watched) = self.watched.get_mut(path) else {
+            return;
+        };
+        let wanted = watched.wanted();
+        if watched.mode != wanted
+            && let Some(d) = self.debouncer.as_mut()
+        {
+            if watched.mode.take().is_some() {
+                // Fails when the folder is gone: then it isn't watched.
+                let _ = d.unwatch(path);
+            }
+            if let Some(mode) = wanted
+                && path.exists()
+            {
+                match d.watch(path, mode) {
+                    Ok(()) => watched.mode = Some(mode),
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "could not watch")
+                    }
+                }
+            }
+        }
+        if wanted.is_none() {
+            self.watched.remove(path);
+        }
+    }
 }
 
 /// The shared watcher.
@@ -75,26 +136,7 @@ impl FsWatchService {
             watched: HashMap::new(),
         }));
         let weak = Arc::downgrade(&inner);
-        let debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
-            let events = match result {
-                Ok(events) => events,
-                Err(errors) => {
-                    for error in errors {
-                        tracing::warn!(%error, "file watcher error");
-                    }
-                    return;
-                }
-            };
-            let mut changed = BTreeSet::new();
-            for event in events {
-                if matches!(event.event.kind, notify::EventKind::Access(_)) {
-                    continue;
-                }
-                changed.extend(event.event.paths.iter().cloned());
-            }
-            if changed.is_empty() {
-                return;
-            }
+        let debouncer = Debouncer::new(DEBOUNCE, move |batch| {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
@@ -105,7 +147,12 @@ impl FsWatchService {
                     .subs
                     .values()
                     .filter_map(|sub| {
-                        let hits: Vec<PathBuf> = changed
+                        if batch.rescan {
+                            // Events were lost: have it look again.
+                            return Some((sub.callback.clone(), vec![sub.root.clone()]));
+                        }
+                        let hits: Vec<PathBuf> = batch
+                            .paths
                             .iter()
                             .filter(|p| matches(sub, p))
                             .cloned()
@@ -145,29 +192,16 @@ impl FsWatchService {
         };
         let recursive = recursive && !is_file;
         if let Ok(mut inner) = self.inner.lock() {
-            let key = target.clone().map(|t| (t, recursive));
-            if let Some(target) = target {
-            let count = inner.watched.entry((target.clone(), recursive)).or_insert(0);
-            *count += 1;
-            if *count == 1 && target.exists() {
-                let mode = if recursive {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
-                if let Some(d) = inner.debouncer.as_mut()
-                    && let Err(error) = d.watch(&target, mode)
-                {
-                    tracing::warn!(path = %target.display(), %error, "could not watch");
-                }
-            }
+            if let Some(target) = &target {
+                *inner.watched.entry(target.clone()).or_default().count(recursive) += 1;
+                inner.sync(target);
             }
             inner.subs.insert(
                 id,
                 Sub {
                     root: path.to_path_buf(),
                     recursive,
-                    key,
+                    target,
                     callback: Arc::new(callback),
                 },
             );
@@ -191,22 +225,14 @@ fn unsubscribe(inner: &Mutex<Inner>, id: u64) {
     let Some(sub) = inner.subs.remove(&id) else {
         return;
     };
-    let Some(key) = sub.key else {
+    let Some(target) = sub.target else {
         return;
     };
-    let remove = match inner.watched.get_mut(&key) {
-        Some(count) => {
-            *count = count.saturating_sub(1);
-            *count == 0
-        }
-        None => false,
-    };
-    if remove {
-        inner.watched.remove(&key);
-        if let Some(d) = inner.debouncer.as_mut() {
-            let _ = d.unwatch(&key.0);
-        }
+    if let Some(watched) = inner.watched.get_mut(&target) {
+        let count = watched.count(sub.recursive);
+        *count = count.saturating_sub(1);
     }
+    inner.sync(&target);
 }
 
 fn matches(sub: &Sub, path: &Path) -> bool {
@@ -268,16 +294,46 @@ mod tests {
         let recursive = service.subscribe(&root, true, move |p| {
             let _ = rtx.send(p.to_vec());
         });
-        assert_eq!(service.watched_count(), 2);
+        assert_eq!(service.watched_count(), 1);
         std::fs::write(root.join("sub/d.txt"), "d")?;
         let got = recv(&rrx).unwrap_or_default();
         assert!(got.contains(&root.join("sub/d.txt")));
 
+        // The folder is still watched when the recursive one goes.
         drop(recursive);
+        while rx.try_recv().is_ok() {}
+        std::fs::write(root.join("e.txt"), "e")?;
+        assert!(recv(&rx).unwrap_or_default().contains(&root.join("e.txt")));
+
         drop(file);
         assert_eq!(service.watched_count(), 1);
         drop(folder);
         assert_eq!(service.watched_count(), 0);
+        Ok(())
+    }
+
+    /// The Git panel watches a repository, the Files tab its top folder.
+    #[test]
+    fn a_flat_watch_leaves_a_recursive_one_alone() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::create_dir(root.join("sub"))?;
+        let service = FsWatchService::new()?;
+        let (tx, rx) = mpsc::channel();
+        let _repo = service.subscribe(&root, true, move |p| {
+            let _ = tx.send(p.to_vec());
+        });
+        for (i, keep) in [true, false].into_iter().enumerate() {
+            let folder = service.subscribe(&root, false, |_| {});
+            let folder = keep.then_some(folder);
+            for file in [format!("top{i}.txt"), format!("sub/deep{i}.txt")] {
+                while rx.try_recv().is_ok() {}
+                let path = root.join(file);
+                std::fs::write(&path, "x")?;
+                assert!(recv(&rx).unwrap_or_default().contains(&path), "{}", path.display());
+            }
+            drop(folder);
+        }
         Ok(())
     }
 

@@ -4,11 +4,17 @@ use instant::Duration;
 static INTERVAL: Duration = Duration::from_millis(500);
 static PAUSE_DELAY: Duration = Duration::from_millis(300);
 
+/// Anveg patch: how many times the cursor blinks on and off with no input
+/// (10 seconds) before it stays on. Every blink redraws the window, so a
+/// cursor that blinks forever keeps an idle app busy.
+const IDLE_BLINKS: usize = 10;
+
 pub(super) const CURSOR_WIDTH: Pixels = px(1.);
 
 /// To manage the Input cursor blinking.
 ///
-/// It will start blinking with a interval of 500ms.
+/// It will start blinking with a interval of 500ms, and stay on once
+/// [`IDLE_BLINKS`] went by without input (Anveg patch).
 /// Every loop will notify the view to update the `visible`, and Input will observe this update to touch repaint.
 ///
 /// The input painter will check if this in visible state, then it will draw the cursor.
@@ -16,6 +22,8 @@ pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
     epoch: usize,
+    /// Anveg patch: how often it came back on since the last input.
+    blinks: usize,
 
     _task: Task<()>,
 }
@@ -26,6 +34,7 @@ impl BlinkCursor {
             visible: false,
             paused: false,
             epoch: 0,
+            blinks: 0,
             _task: Task::ready(()),
         }
     }
@@ -39,6 +48,7 @@ impl BlinkCursor {
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         self.paused = false;
         self.visible = false;
+        self.blinks = 0;
         let epoch = self.next_epoch();
         self.blink(epoch, cx);
     }
@@ -72,6 +82,15 @@ impl BlinkCursor {
         self.visible = !self.visible;
         cx.notify();
 
+        // Anveg patch: idle long enough, stay on without a timer. The epoch
+        // stays above zero, so the next `pause` starts the blinking again.
+        if self.visible {
+            if self.blinks == IDLE_BLINKS {
+                return;
+            }
+            self.blinks += 1;
+        }
+
         // Schedule the next blink
         let epoch = self.next_epoch();
         self._task = cx.spawn(async move |this, cx| {
@@ -101,6 +120,7 @@ impl BlinkCursor {
 
         self.paused = true;
         self.visible = true;
+        self.blinks = 0;
         cx.notify();
 
         // Every pause replaces the pending timer, keeping repeated input visible.
@@ -170,6 +190,46 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+    }
+
+    /// Anveg patch.
+    #[gpui::test]
+    fn an_idle_cursor_stays_on_until_the_next_input(cx: &mut TestAppContext) {
+        let cursor = cx.new(|_| BlinkCursor::new());
+        let notifies = Rc::new(Cell::new(0usize));
+        let counter = notifies.clone();
+        let _observer =
+            cx.update(|cx| cx.observe(&cursor, move |_, _| counter.set(counter.get() + 1)));
+        let steps = |cx: &mut TestAppContext, n: usize| {
+            for _ in 0..n {
+                cx.executor().advance_clock(INTERVAL);
+                cx.run_until_parked();
+            }
+        };
+
+        // From a focus, and again after typing.
+        cursor.update(cx, |cursor, cx| cursor.start(cx));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            // Still blinking just before the idle time is over.
+            steps(cx, IDLE_BLINKS * 2 - 3);
+            let before = notifies.get();
+            steps(cx, 1);
+            assert_eq!(notifies.get(), before + 1);
+
+            steps(cx, 4);
+            let before = notifies.get();
+            assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+            steps(cx, 20);
+            assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+            assert_eq!(notifies.get(), before, "an idle cursor kept blinking");
+
+            cursor.update(cx, |cursor, cx| cursor.pause(cx));
+            cx.run_until_parked();
+            cx.executor().advance_clock(PAUSE_DELAY);
+            cx.run_until_parked();
+            assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+        }
     }
 
     #[gpui::test]

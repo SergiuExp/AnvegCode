@@ -74,7 +74,7 @@ Platform: **macOS**. Linux and Windows are deferred (section 12).
 | UI components | **Longbridge's GPUI component library**, https://github.com/longbridge/gpui-component | Apache-2.0. Lists, inputs, dialogs, tabs, menus, resizable panels, and later the code editor. It has been restructured (gpui-component / gpui-base / gpui-kit); use whatever the README currently recommends. *(See PROGRESS.md, M0/M1 decisions.)* |
 | Terminal engine | **libghostty-vt** (Ghostty's terminal core) | MIT, with a stable 1.0 API. Accessed through one of the options in 3.3, always behind our own `TerminalEngine` trait. |
 | Pseudo-terminal (PTY) | `portable-pty` (from the WezTerm project) | macOS now. Windows ConPTY support later. |
-| File watching | `notify` + `notify-debouncer-full` | Uses FSEvents on macOS. |
+| File watching | `notify` | Uses FSEvents on macOS. Batched by `anveg_core::debounce`, which sleeps until something changes. |
 | Data files | `serde`, `serde_json` | |
 | IDs | `uuid` (v4) | |
 | Logging | `tracing`, `tracing-subscriber`, `tracing-appender` | Log file in `~/Library/Logs/Anveg Code/` |
