@@ -26,7 +26,7 @@ done
 [ "$(uname -s)" = Darwin ] || { echo "Run this on macOS." >&2; exit 1; }
 
 NAME="Anveg Code"
-BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.com}
+BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.code}
 DEST=${DEST:-/Applications}
 SRC="dist/$NAME.app"
 TARGET="$DEST/$NAME.app"

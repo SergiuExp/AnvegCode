@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 NAME="Anveg Code"
 # The app's identity to macOS (notifications, privacy permissions). The app's
 # own files and Keychain items don't depend on it.
-BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.com}
+BUNDLE_ID=${BUNDLE_ID:-com.netforza.anveg.code}
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP="dist/$NAME.app"
 

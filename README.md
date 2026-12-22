@@ -62,7 +62,7 @@ scripts/bundle-macos.sh
 This builds `dist/Anveg Code.app` with the helper inside, and signs it ad hoc for local use. Options:
 
 - `UNIVERSAL=1 scripts/bundle-macos.sh` builds for both Apple silicon and Intel.
-- `BUNDLE_ID=…` overrides the identifier `com.netforza.anveg.com`.
+- `BUNDLE_ID=…` overrides the identifier `com.netforza.anveg.code`.
 
 Notifications only work from the bundled app; under `cargo run` they are written to the log.
 

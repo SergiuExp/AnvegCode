@@ -2858,7 +2858,7 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 ## App identifier, idle report, small fixes (2026-12-22)
 
 **Identifier**
-- The app is now `com.netforza.anveg.com` (owner's choice; it was the placeholder `dev.anveg.code`). Projects, settings and notes don't depend on it. The Keychain service keeps its old name on purpose, so the GitHub sign-in stays.
+- The app is now `com.netforza.anveg.code` (owner's choice; it was the placeholder `dev.anveg.code`). Projects, settings and notes don't depend on it. The Keychain service keeps its old name on purpose, so the GitHub sign-in stays.
 - `scripts/install-macos.sh` asks the installed copy to quit by the identifier in that copy's Info.plist. It used the new one, which an older copy doesn't have.
 
 **Idle report (temporary)**
