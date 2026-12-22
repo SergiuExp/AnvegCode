@@ -37,7 +37,7 @@ use gpui_kit::component::Rope;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent, RopeExt as _};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Render,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Render,
     SharedString, Styled as _, Subscription, Task, Window,
     canvas, div, hsla, point, px,
 };
@@ -139,6 +139,8 @@ pub struct SplitDiffView {
     /// Scroll positions seen last frame, to tell which side the user
     /// scrolled.
     last_scroll: Cell<(f32, f32)>,
+    /// `last_scroll` is where the sides will be after the next layout.
+    scroll_pending: Cell<bool>,
     left_geom: Rc<Cell<PaneGeometry>>,
     right_geom: Rc<Cell<PaneGeometry>>,
     gutter_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -221,6 +223,7 @@ impl SplitDiffView {
             loading: true,
             busy: false,
             last_scroll: Cell::new((0.0, 0.0)),
+            scroll_pending: Cell::new(false),
             left_geom: Rc::default(),
             right_geom: Rc::default(),
             gutter_bounds: Rc::default(),
@@ -378,11 +381,14 @@ impl SplitDiffView {
         if keep_edits && self.disk_text != *right_text {
             self.conflict = true;
         }
-        // Left: replace the text in place (keeps the scroll position).
+        // Replacing a side's text scrolls it to the top: go back after.
+        let before = self.scroll_offsets(cx);
+        let (mut left_replaced, mut right_replaced) = (false, false);
+        // Left: replace the text in place, only when it changed.
         let state = match &self.left_state {
-            // Replaced only when it changed (setting it resets the scroll).
             Some(state) => {
                 if *state.read(cx).text() != *left_text {
+                    left_replaced = true;
                     let text = left_text.clone();
                     state.update(cx, |s, cx| {
                         s.set_readonly(false, cx);
@@ -421,6 +427,7 @@ impl SplitDiffView {
             }
             Some(state) => {
                 if *state.read(cx).text() != *right_text {
+                    right_replaced = true;
                     let text = right_text.clone();
                     state.update(cx, |s, cx| {
                         s.set_readonly(false, cx);
@@ -472,6 +479,13 @@ impl SplitDiffView {
         self.diff_task = None;
         if outdated {
             self.schedule_diff(cx);
+        }
+        if let Some((left, right)) = before
+            && (left_replaced || right_replaced)
+        {
+            // The side that stayed the same leads.
+            let from_left = !left_replaced;
+            self.scroll_to(if from_left { left.y } else { right.y }, from_left, (left.x, right.x), cx);
         }
         cx.emit(WorkspaceEvent::TitleChanged);
         cx.notify();
@@ -700,19 +714,40 @@ impl SplitDiffView {
 
     /// Scroll both sides to change `ix`.
     fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let (Some(hunk), Some(left), Some(right)) =
-            (self.hunks.get(ix), &self.left_state, &self.right_state)
+        let (Some(line), Some((left, right))) =
+            (self.hunks.get(ix).map(|h| h.right.start.saturating_sub(3)), self.scroll_offsets(cx))
         else {
             return;
         };
         self.current = ix;
-        let lh = right.read(cx).line_height().map_or(18.0, f32::from);
-        let line = hunk.right.start.saturating_sub(3) as f32;
-        let left_line = side_diff::map_line(&self.hunks, f64::from(line), false) as f32;
-        let (rx, lx) = (right.read(cx).scroll_offset().x, left.read(cx).scroll_offset().x);
-        right.update(cx, |s, cx| s.set_scroll_offset(point(rx, px(-line * lh)), cx));
-        left.update(cx, |s, cx| s.set_scroll_offset(point(lx, px(-left_line * lh)), cx));
-        self.last_scroll.set((-left_line * lh, -line * lh));
+        let y = px(-(line as f32) * self.line_height(cx).unwrap_or(18.0));
+        self.scroll_to(y, false, (left.x, right.x), cx);
+    }
+
+    fn line_height(&self, cx: &App) -> Option<f32> {
+        self.right_state.as_ref()?.read(cx).line_height().map(f32::from)
+    }
+
+    /// Where the two sides are scrolled to.
+    fn scroll_offsets(&self, cx: &App) -> Option<(Point<Pixels>, Point<Pixels>)> {
+        let (left, right) = (self.left_state.as_ref()?, self.right_state.as_ref()?);
+        Some((left.read(cx).scroll_offset(), right.read(cx).scroll_offset()))
+    }
+
+    /// Scroll one side to `y` and line the other up with it; `x` are both
+    /// sides' horizontal positions. Happens at the next layout.
+    fn scroll_to(&self, y: Pixels, from_left: bool, x: (Pixels, Pixels), cx: &mut Context<Self>) {
+        let (Some(left), Some(right)) = (&self.left_state, &self.right_state) else {
+            return;
+        };
+        let lh = self.line_height(cx).unwrap_or(18.0);
+        let y = f32::from(y);
+        let other = -side_diff::map_line(&self.hunks, f64::from(-y / lh), from_left) as f32 * lh;
+        let (ly, ry) = if from_left { (y, other) } else { (other, y) };
+        left.update(cx, |s, cx| s.set_scroll_offset(point(x.0, px(ly)), cx));
+        right.update(cx, |s, cx| s.set_scroll_offset(point(x.1, px(ry)), cx));
+        self.last_scroll.set((ly, ry));
+        self.scroll_pending.set(true);
         cx.notify();
     }
 
@@ -740,6 +775,10 @@ impl SplitDiffView {
 
     /// Keep the two sides lined up: whichever side the user scrolled leads.
     fn sync_scroll(&self, cx: &mut Context<Self>) {
+        // Not there yet: nobody scrolled.
+        if self.scroll_pending.take() {
+            return;
+        }
         let (Some(left), Some(right)) = (&self.left_state, &self.right_state) else {
             return;
         };

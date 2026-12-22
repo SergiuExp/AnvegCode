@@ -2832,9 +2832,23 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 - In the app: typing a new block, autosave, Stage and Revert of one change, typing at the end of the file; in the merge view typing, taking both sides of a conflict and saving. The files on disk and in the index had exactly the expected differences; the merge matched `git merge-file` everywhere else.
 
 **Not done**
-- After Stage, the split diff jumps to the top of the file. It did before too.
+- After Stage, the split diff jumps to the top of the file. It did before too. (Fixed next, below.)
 
 **Manual checks (Mac)**
 - [ ] Type in the split diff of a large file with many changes, pausing now and then: no stutter, and the colours follow.
 - [ ] Stage and revert single changes there; check with `git diff --cached` and `git diff`.
 - [ ] In a merge, type in the result above and inside a conflict, then take a side.
+
+---
+
+## The split diff keeps its place (2026-12-22)
+
+**Fixed**
+- After Stage or Unstage of one change, the split diff jumped to the top of the file. So it did when the file changed on disk. Replacing a side's text scrolls that side to the top, and the other one followed. Now the side whose text stayed the same keeps its place, and the other lines up with it.
+
+**Verified**
+- In the app, partway down a 20,000-line file: Stage, Unstage, and a line added from outside. The view stayed where it was, the sides stayed lined up when scrolling after it, and git had only the change that was clicked. Next and Previous change work as before.
+
+**Manual checks (Mac)**
+- [ ] Stage several changes one after the other down a long file: the view stays put each time.
+- [ ] The same with Unstage in the staged view.
