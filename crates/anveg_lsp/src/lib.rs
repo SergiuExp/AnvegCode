@@ -19,9 +19,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::channel::oneshot;
 use lsp_types::{
-    ClientCapabilities, InitializeParams, InitializeResult, Position, Range,
-    ServerCapabilities, TextDocumentContentChangeEvent, TextDocumentSyncCapability,
-    TextDocumentSyncKind, Uri, WorkspaceFolder,
+    ClientCapabilities, InitializeParams, InitializeResult, Position, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Uri, WorkspaceFolder,
 };
 use serde_json::{Value, json};
 
@@ -499,38 +498,6 @@ fn floor_char_boundary(text: &str, mut i: usize) -> usize {
     i
 }
 
-/// The single-range change that turns `old` into `new` (common prefix and
-/// suffix removed), for incremental `didChange`.
-pub fn incremental_change(old: &str, new: &str) -> TextDocumentContentChangeEvent {
-    let prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let prefix = floor_char_boundary(old, prefix.min(old.len()));
-    let prefix = floor_char_boundary(new, prefix);
-    let max_suffix = (old.len() - prefix).min(new.len() - prefix);
-    let mut suffix = old
-        .bytes()
-        .rev()
-        .zip(new.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    while suffix > 0
-        && (!old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix))
-    {
-        suffix -= 1;
-    }
-    let start = offset_to_position(old, prefix);
-    let end = offset_to_position(old, old.len() - suffix);
-    TextDocumentContentChangeEvent {
-        range: Some(Range { start, end }),
-        range_length: None,
-        text: new[prefix..new.len() - suffix].to_owned(),
-    }
-}
-
 /// The LSP language id for a highlighting language name.
 pub fn language_id(language: &str, path: &Path) -> String {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -583,24 +550,6 @@ mod tests {
         assert_eq!(position_to_offset(text, Position::new(1, 1)), 5);
         assert_eq!(position_to_offset(text, Position::new(1, 99)), 6);
         assert_eq!(position_to_offset(text, Position::new(9, 0)), text.len());
-    }
-
-    #[test]
-    fn incremental_changes() {
-        let c = incremental_change("hello world", "hello brave world");
-        assert_eq!(c.text, "brave ");
-        let r = c.range.unwrap_or_default();
-        assert_eq!((r.start, r.end), (Position::new(0, 6), Position::new(0, 6)));
-
-        let c = incremental_change("a\nb\nc", "a\nc");
-        let r = c.range.unwrap_or_default();
-        assert_eq!(c.text, "");
-        assert_eq!((r.start, r.end), (Position::new(1, 0), Position::new(2, 0)));
-
-        let c = incremental_change("ππ", "πxπ");
-        assert_eq!(c.text, "x");
-        let c = incremental_change("same", "same");
-        assert_eq!(c.text, "");
     }
 
     #[test]

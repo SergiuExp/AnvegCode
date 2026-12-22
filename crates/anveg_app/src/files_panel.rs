@@ -28,6 +28,7 @@ use crate::file_icons::{FOLDER, FOLDER_OPEN, file_icon, folder_color};
 
 use crate::git_panel::{GitStore, IGNORED_COLOR, change_color};
 use crate::model::model;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 
@@ -86,7 +87,7 @@ pub struct FilesPanel {
     watches: HashMap<PathBuf, fswatch::Subscription>,
     watch_tx: futures::channel::mpsc::UnboundedSender<PathBuf>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -150,7 +151,7 @@ impl FilesPanel {
             watches: HashMap::new(),
             watch_tx: tx,
             focus: cx.focus_handle(),
-            _tasks: vec![listen],
+            _tasks: listen.into(),
             _subs: subs,
         };
         this.rebuild_rows();
@@ -220,10 +221,6 @@ impl FilesPanel {
                 cx.notify();
             });
         }));
-        // Keep the task list short.
-        if self._tasks.len() > 64 {
-            self._tasks.drain(1..32);
-        }
     }
 
     fn toggle(&mut self, dir: &Path, cx: &mut Context<Self>) {
@@ -1101,7 +1098,7 @@ pub struct QuickOpen {
     results: Vec<usize>,
     selected: usize,
     indexing: bool,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -1147,7 +1144,7 @@ impl QuickOpen {
             results: Vec::new(),
             selected: 0,
             indexing: !fresh,
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: subs,
         };
         this.update_results(cx);

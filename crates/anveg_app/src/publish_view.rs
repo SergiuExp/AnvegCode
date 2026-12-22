@@ -14,10 +14,11 @@ use gpui_cn::{Input, InputState, Switch};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::model::{ModelEvent, model};
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 
@@ -38,7 +39,7 @@ pub struct PublishView {
     stage: Stage,
     error: Option<String>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -76,7 +77,7 @@ impl PublishView {
             stage: Stage::Form,
             error: None,
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: subs,
         };
         this.load_owners(cx);

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anveg_lsp::lsp_types::{self, notification, request};
-use anveg_lsp::{LanguageServer, ServerCommand, incremental_change, path_to_uri};
+use anveg_lsp::{LanguageServer, ServerCommand, path_to_uri};
 use anyhow::{Result, anyhow};
 
 fn fake() -> Option<PathBuf> {
@@ -60,14 +60,20 @@ fn talks_to_a_server() -> Result<()> {
     assert_eq!(p.diagnostics.len(), 1);
     assert_eq!(p.diagnostics[0].range.start.line, 1);
 
-    // An incremental edit that removes the bad word.
-    let new = "one\ntwo good\nbad three\n";
+    // An incremental edit: "two bad" becomes "two good\nbad three".
     server.notify::<notification::DidChangeTextDocument>(lsp_types::DidChangeTextDocumentParams {
         text_document: lsp_types::VersionedTextDocumentIdentifier {
             uri: uri.clone(),
             version: 2,
         },
-        content_changes: vec![incremental_change(text, new)],
+        content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+            range: Some(lsp_types::Range::new(
+                lsp_types::Position::new(1, 4),
+                lsp_types::Position::new(1, 7),
+            )),
+            range_length: None,
+            text: "good\nbad three".into(),
+        }],
     })?;
     let p: lsp_types::PublishDiagnosticsParams =
         serde_json::from_value(rx.recv_timeout(Duration::from_secs(5))?.params)?;

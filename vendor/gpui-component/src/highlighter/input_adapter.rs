@@ -234,28 +234,37 @@ fn extract_fold_ranges_in_range(
     tree: &tree_sitter::Tree,
     byte_range: Range<usize>,
 ) -> Vec<FoldRange> {
-    fn collect(node: tree_sitter::Node, bytes: &Range<usize>, ranges: &mut Vec<FoldRange>) {
-        if node.end_byte() <= bytes.start || node.start_byte() >= bytes.end {
+    // Anveg patch: go straight to the first child that reaches the range, and
+    // stop after the last one. This runs on every key, and walking all the
+    // children took milliseconds in a file with thousands of functions.
+    fn collect(
+        cursor: &mut tree_sitter::TreeCursor,
+        bytes: &Range<usize>,
+        ranges: &mut Vec<FoldRange>,
+    ) {
+        if cursor.goto_first_child_for_byte(bytes.start).is_none() {
             return;
         }
-        let start = node.start_position().row;
-        let end = node.end_position().row;
-        if end.saturating_sub(start) < 2 {
-            return;
+        loop {
+            let node = cursor.node();
+            if node.start_byte() >= bytes.end {
+                break;
+            }
+            let start = node.start_position().row;
+            let end = node.end_position().row;
+            if node.is_named() && node.end_byte() > bytes.start && end.saturating_sub(start) >= 2 {
+                ranges.push(FoldRange::new(start, end));
+                collect(cursor, bytes, ranges);
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
         }
-        ranges.push(FoldRange::new(start, end));
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            collect(child, bytes, ranges);
-        }
+        cursor.goto_parent();
     }
 
-    let root = tree.root_node();
     let mut ranges = Vec::new();
-    let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        collect(child, &byte_range, &mut ranges);
-    }
+    collect(&mut tree.walk(), &byte_range, &mut ranges);
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
     ranges

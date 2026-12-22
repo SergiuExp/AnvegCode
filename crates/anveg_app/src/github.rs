@@ -30,6 +30,7 @@ use crate::diff_view::{DiffSource, DiffView};
 use crate::git_panel::GitStore;
 use crate::model::{AuthState, ModelEvent, model};
 use anveg_core::github_api::GitHub;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 
@@ -234,7 +235,7 @@ pub struct GitHubPanel {
     backoff: u32,
     timer: Option<Task<()>>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -285,7 +286,7 @@ impl GitHubPanel {
             backoff: 0,
             timer: None,
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: subs,
         }
     }
@@ -644,7 +645,7 @@ pub struct PrView {
     busy: Option<String>,
     error: Option<String>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _gh: gpui_kit::Subscription,
 }
 
@@ -670,7 +671,7 @@ impl PrView {
             busy: None,
             error: None,
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _gh: on_gh_ready(window, cx, |this: &mut Self, _, cx| {
                 if this.detail.is_none() {
                     this.refresh(cx)
@@ -1158,7 +1159,7 @@ pub struct RunView {
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _gh: gpui_kit::Subscription,
 }
 
@@ -1180,7 +1181,7 @@ impl RunView {
             error: None,
             busy: false,
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _gh: on_gh_ready(window, cx, |this: &mut Self, _, cx| {
                 if this.detail.is_none() {
                     this.refresh(cx)
@@ -1468,7 +1469,7 @@ pub struct CreatePrView {
     branch: Option<String>,
     busy: Option<String>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
 }
 
 impl EventEmitter<WorkspaceEvent> for CreatePrView {}
@@ -1497,7 +1498,7 @@ impl CreatePrView {
             branch: None,
             busy: Some("Reading the branch…".into()),
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
         };
         this.prefill(window, cx);
         this

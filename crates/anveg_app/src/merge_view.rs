@@ -36,10 +36,11 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent as EditorEvent}
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Render,
-    SharedString, Styled as _, Subscription, Task, Window, canvas, div, hsla, point, px,
+    SharedString, Styled as _, Subscription, Window, canvas, div, hsla, point, px,
 };
 
 use crate::model::model;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 
@@ -161,7 +162,7 @@ pub struct MergeView {
     busy: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
 }
 
 impl EventEmitter<WorkspaceEvent> for MergeView {}
@@ -205,7 +206,7 @@ impl MergeView {
             busy: false,
             focus: cx.focus_handle(),
             _subs: Vec::new(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
         };
         this.load(window, cx);
         this

@@ -26,6 +26,7 @@ use anveg_lsp::lsp_types;
 use futures::StreamExt as _;
 use gpui_cn::prelude::*;
 use gpui_cn::{Input, InputEvent, InputState};
+use gpui_kit::component::Rope;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent as EditorEvent, Position, TabSize,
 };
@@ -42,6 +43,8 @@ use uuid::Uuid;
 use crate::actions::*;
 use crate::lsp_manager::{LspEvent, LspManager, LspProvider, OpenRequest, ServerKey, ServerStatus};
 use crate::model::model;
+use crate::rope_change::same_text;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::WorkspaceEvent;
 
@@ -77,7 +80,8 @@ pub struct EditorView {
     error: Option<SharedString>,
     meta: Option<FileMeta>,
     /// The text as last loaded or saved (with `\n` line endings).
-    saved_text: String,
+    /// The text on disk. A rope shares its text with the editor's.
+    saved_text: Rope,
     dirty: bool,
     disk: DiskState,
     preview: bool,
@@ -101,7 +105,7 @@ pub struct EditorView {
     blame_hover: Option<(usize, Point<Pixels>)>,
     blame_task: Option<Task<()>>,
     _watch: Option<fswatch::Subscription>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<Subscription>,
 }
 
@@ -178,7 +182,7 @@ impl EditorView {
             state: None,
             error: None,
             meta: None,
-            saved_text: String::new(),
+            saved_text: Rope::new(),
             dirty: false,
             disk: DiskState::Same,
             preview: false,
@@ -197,7 +201,7 @@ impl EditorView {
             blame_hover: None,
             blame_task: None,
             _watch: None,
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: Vec::new(),
         };
         this.load(window, cx);
@@ -224,10 +228,12 @@ impl EditorView {
         self.dirty
     }
 
-    pub fn text(&self, cx: &App) -> String {
+    /// The editor's text. Cloning a rope copies nothing, so this is cheap
+    /// enough for every key in a large file; a `String` isn't.
+    pub fn text(&self, cx: &App) -> Rope {
         self.state
             .as_ref()
-            .map(|s| s.read(cx).value().to_string())
+            .map(|s| s.read(cx).text().clone())
             .unwrap_or_default()
     }
 
@@ -297,7 +303,7 @@ impl EditorView {
         self._subs
             .push(cx.subscribe_in(&state, window, |this, state, event, _, cx| {
                 if matches!(event, EditorEvent::Change) {
-                    let text = state.read(cx).value().to_string();
+                    let text = state.read(cx).text().clone();
                     this.text_changed(&text, cx);
                 }
             }));
@@ -306,7 +312,7 @@ impl EditorView {
         self._subs.push(cx.on_focus_out(&focus, window, |this, _, _, cx| {
             this.autosave_detached(cx);
         }));
-        self.saved_text = loaded.text.clone();
+        self.saved_text = shared_text(&state, &loaded.text, cx);
         self.meta = Some(FileMeta {
             line_ending: loaded.line_ending,
             trailing_newline: loaded.trailing_newline,
@@ -325,7 +331,7 @@ impl EditorView {
             self.jump_to(line, col, window, cx);
         }
         if self.meta.as_ref().is_some_and(|m| m.read_only.is_none()) {
-            self.start_lsp(&loaded.text, &state, cx);
+            self.start_lsp(&state, cx);
         }
         cx.emit(WorkspaceEvent::TitleChanged);
         cx.notify();
@@ -380,7 +386,7 @@ impl EditorView {
                 Some(_) if this.writes != writes => {}
                 Some(loaded) => {
                     let newline = this.meta.as_ref().is_some_and(|m| m.trailing_newline);
-                    if files::is_saved_text(&loaded.text, &this.saved_text, newline) {
+                    if files::is_saved_text(&loaded.text, &this.saved_text.to_string(), newline) {
                         if this.disk == DiskState::Deleted {
                             this.disk = DiskState::Same;
                             cx.notify();
@@ -403,7 +409,6 @@ impl EditorView {
         let Some(state) = self.state.clone() else {
             return;
         };
-        self.saved_text = loaded.text.clone();
         if let Some(meta) = &mut self.meta {
             meta.line_ending = loaded.line_ending;
             meta.trailing_newline = loaded.trailing_newline;
@@ -416,9 +421,10 @@ impl EditorView {
             s.set_cursor_position(cursor, window, cx);
             s.set_scroll_offset(scroll, cx);
         });
+        self.saved_text = shared_text(&state, &text, cx);
         self.dirty = false;
         self.disk = DiskState::Same;
-        self.sync_lsp(&text, cx);
+        self.sync_lsp(&self.text(cx), cx);
         cx.emit(WorkspaceEvent::TitleChanged);
         cx.notify();
     }
@@ -437,8 +443,8 @@ impl EditorView {
         }));
     }
 
-    fn text_changed(&mut self, text: &str, cx: &mut Context<Self>) {
-        let dirty = text != self.saved_text;
+    fn text_changed(&mut self, text: &Rope, cx: &mut Context<Self>) {
+        let dirty = !same_text(text, &self.saved_text);
         if dirty != self.dirty {
             self.dirty = dirty;
             cx.emit(WorkspaceEvent::TitleChanged);
@@ -495,7 +501,8 @@ impl EditorView {
         let (true, Some(meta)) = (self.blame_on, &self.meta) else {
             return;
         };
-        let contents = files::encode_text(&self.text(cx), meta.line_ending, meta.trailing_newline);
+        let text = self.text(cx);
+        let (line_ending, newline) = (meta.line_ending, meta.trailing_newline);
         let (Some(dir), Some(name)) = (self.path.parent(), self.path.file_name()) else {
             return;
         };
@@ -505,7 +512,12 @@ impl EditorView {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let result = cx.background_spawn(async move { git.blame(&dir, &name, &contents) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let contents = files::encode_text(&text.to_string(), line_ending, newline);
+                    git.blame(&dir, &name, &contents)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| this.blame_done(result, cx));
         }));
     }
@@ -652,7 +664,7 @@ impl EditorView {
         let (Some(meta), Some(state)) = (&self.meta, &self.state) else {
             return None;
         };
-        let text = state.read(cx).value().to_string();
+        let text = state.read(cx).text().clone();
         let path = self.path.clone();
         let (le, nl) = (meta.line_ending, meta.trailing_newline);
         self.saving = true;
@@ -660,7 +672,7 @@ impl EditorView {
         let body = text.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         let disk = cx.background_spawn(async move {
-            let result = files::save_text(&path, &body, le, nl);
+            let result = files::save_text(&path, &body.to_string(), le, nl);
             if let Err(error) = &result {
                 tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "could not save");
             }
@@ -677,7 +689,7 @@ impl EditorView {
                         this.saved_text = text;
                         // Typing may have gone on while the write ran.
                         let current = this.text(cx);
-                        this.dirty = current != this.saved_text;
+                        this.dirty = !same_text(&current, &this.saved_text);
                         this.disk = DiskState::Same;
                         if this.dirty {
                             this.schedule_autosave(cx);
@@ -783,7 +795,7 @@ impl EditorView {
     // Language server
     // -----------------------------------------------------------------
 
-    fn start_lsp(&mut self, text: &str, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+    fn start_lsp(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
         let lsp_language = crate::languages::lsp_language(self.language);
         let (command, env, watch, lsp) = {
             let m = model(cx).read(cx);
@@ -804,7 +816,7 @@ impl EditorView {
             env,
             language_id: anveg_lsp::language_id(lsp_language, &self.path),
             path: self.path.clone(),
-            text: text.to_owned(),
+            text: state.read(cx).text().clone(),
         };
         let key = lsp.update(cx, |l, cx| l.open(req, watch, cx));
         self.lsp_status = lsp.read(cx).status(&key);
@@ -849,7 +861,7 @@ impl EditorView {
         self.apply_diagnostics(cx);
     }
 
-    fn sync_lsp(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn sync_lsp(&mut self, text: &Rope, cx: &mut Context<Self>) {
         if let Some(key) = &self.lsp {
             let lsp = model(cx).read(cx).lsp.clone();
             lsp.update(cx, |l, _| l.change(key, &self.path, text));
@@ -1277,6 +1289,17 @@ impl Render for EditorView {
             .child(div().flex_1().min_h_0().child(body))
             .children(problems)
             .child(status)
+    }
+}
+
+/// `text`, taken from the editor that shows it when they are the same, so the
+/// two share their memory.
+fn shared_text(state: &Entity<EditorState>, text: &str, cx: &App) -> Rope {
+    let shown = state.read(cx).text();
+    if *shown == *text {
+        shown.clone()
+    } else {
+        Rope::from(text)
     }
 }
 

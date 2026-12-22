@@ -20,13 +20,14 @@ use gpui_cn::prelude::*;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
     ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
     div, img, px,
 };
 use uuid::Uuid;
 
 use crate::editor_view::EditorView;
 use crate::model::model;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::WorkspaceEvent;
 
@@ -59,7 +60,7 @@ pub struct ImageView {
     show_source: bool,
     focus: FocusHandle,
     _watch: Option<fswatch::Subscription>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -112,7 +113,7 @@ impl ImageView {
             show_source: false,
             focus: cx.focus_handle(),
             _watch: None,
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: Vec::new(),
         };
         this.load(cx);

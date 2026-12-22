@@ -42,6 +42,7 @@ use gpui_kit::{
 };
 
 use crate::model::model;
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::WorkspaceEvent;
 
@@ -144,7 +145,7 @@ pub struct SplitDiffView {
     save_task: Option<Task<()>>,
     _watch: Option<fswatch::Subscription>,
     _subs: Vec<Subscription>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
 }
 
 impl EventEmitter<WorkspaceEvent> for SplitDiffView {}
@@ -223,7 +224,7 @@ impl SplitDiffView {
             save_task: None,
             _watch: None,
             _subs: Vec::new(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
         };
         this.load(window, cx);
         if this.kind != DiffKind::Staged {

@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::actions::{Commit as CommitAction, CommitAndPush, GIT_PANEL_CONTEXT};
 use crate::model::model;
 use crate::file_icons::{FOLDER, FOLDER_OPEN, file_icon, folder_color};
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 use crate::workspace::{ButtonStyle, Prompt, WorkspaceEvent};
 use anveg_core::path_tree::{self, TreeItem};
@@ -89,7 +90,7 @@ pub struct GitStore {
     discover_task: Option<Task<()>>,
     /// The Git activity log (pushes, pulls, fetches), oldest first.
     pub activity: Vec<Activity>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
 }
 
 impl GitStore {
@@ -120,7 +121,7 @@ impl GitStore {
             refresh_task: None,
             discover_task: None,
             activity: Vec::new(),
-            _tasks: vec![loaded],
+            _tasks: loaded.into(),
         }
     }
 
@@ -557,7 +558,7 @@ pub struct GitPanel {
     commits: Vec<Commit>,
     stashes: Vec<Stash>,
     focus: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -624,7 +625,7 @@ impl GitPanel {
             commits: Vec::new(),
             stashes: Vec::new(),
             focus: cx.focus_handle(),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: subs,
         }
     }

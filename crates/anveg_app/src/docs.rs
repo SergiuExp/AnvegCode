@@ -293,7 +293,7 @@ impl ProjectWindow {
                     .iter()
                     .find_map(|d| match (&d.key, &d.view) {
                         (DocKey::File { path: p }, Some(DocView::Editor(e))) if p == path => {
-                            Some(e.read(cx).text(cx))
+                            Some(e.read(cx).text(cx).to_string())
                         }
                         _ => None,
                     })

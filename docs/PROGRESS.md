@@ -2743,3 +2743,38 @@ The follow-up to the idle CPU work. On macOS a visible window woke the app at ev
 - [ ] Two windows, one idle and one busy: both respond. Closing a window doesn't crash.
 - [ ] Scrolling and typing are as smooth as before.
 - [ ] If anything looks frozen, try the same with `ANVEG_KEEP_DISPLAY_LINK=1`.
+
+---
+
+## Typing in large files, and finished tasks (2026-12-22)
+
+**Done**
+- Typing in a large source file no longer costs more than in a small one. Each key used to copy the whole file about six times and compare it several times: for the unsaved mark, for the language server, and again for the completion request.
+  - The editor's text, the saved text and the language server's copy are now ropes that share memory. `rope_change.rs` compares two versions and works out the `didChange` edit, and skips the pieces they share without reading them.
+  - With blame on, the file is prepared for git in the background, after the typing pause. It was done on every key.
+  - gpui-component looked through every function in the file on each key to update the fold arrows. It now looks only where the edit was (`vendor/gpui-component/PATCHED.md`, change 2).
+- Views let go of finished background tasks (`TaskList` in `task_list.rs`). An editor, a panel or a diff used to keep one small finished task per save, refresh or load until it was closed.
+- The file tree had a workaround for that which could drop folder listings still running, once more than 64 had been started. It's gone.
+
+**Measured** (Linux, optimized build, fake language server, typing about 18 keys a second; time on the main thread per key)
+
+| File | Before | After |
+|---|---|---|
+| 20 KB | 21.7 ms | 22.5 ms (no real change) |
+| 575 KB | 21.1 ms | 18.6 ms |
+| 5 MB | 38.1 ms | 18.8 ms |
+
+At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what remains is drawing the window, which this machine does in software, so expect other numbers on a Mac. Memory barely changed (481 MB before, 465 MB after, with all three files open).
+
+**Verified**
+- `rope_change.rs` tests: 120 edits over a long text with accents and emoji, each applied the way a server does. The new fold search gives the same answer as the old one for 55,200 ranges in Rust, Python and JSON files.
+- In the app with a large file: the unsaved mark, autosave, undo back to the saved text, reload after an outside change, the server's problem marks on the right line, blame with an unsaved line.
+
+**Not done**
+- The editor sends completion, hover and definition positions counted in characters, while servers count UTF-16 units. After an emoji on the same line, those requests point one place too early. It was like this before.
+- The split diff and the merge view still copy their text on each key.
+
+**Manual checks (Mac)**
+- [ ] Open a source file of several MB and type quickly, near the top and in the middle: no lag.
+- [ ] Fold arrows, colors and problem marks stay on the right lines while typing, pasting and undoing.
+- [ ] Undo to the saved text: the unsaved dot goes away.

@@ -29,6 +29,8 @@ use gpui_kit::component::input::{
 use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task, WeakEntity, Window};
 use uuid::Uuid;
 
+use crate::rope_change::{incremental_change, same_text};
+
 /// Opens a definition's file at (line, column), both 1-based.
 pub type OpenLocation = Rc<dyn Fn(PathBuf, u32, u32, &mut Window, &mut App)>;
 
@@ -55,7 +57,8 @@ pub enum ServerStatus {
 struct OpenDoc {
     language_id: String,
     version: i32,
-    text: String,
+    /// What the server has. A rope shares its text with the editor's.
+    text: Rope,
     /// Editors showing it (a file can be open in two panes).
     refs: usize,
 }
@@ -103,7 +106,7 @@ pub struct OpenRequest {
     pub env: Option<claude_env::EnvMap>,
     pub language_id: String,
     pub path: PathBuf,
-    pub text: String,
+    pub text: Rope,
 }
 
 impl LspManager {
@@ -309,7 +312,7 @@ impl LspManager {
     }
 
     /// The editor's text changed.
-    pub fn change(&mut self, key: &ServerKey, path: &Path, text: &str) {
+    pub fn change(&mut self, key: &ServerKey, path: &Path, text: &Rope) {
         let server = self.server(key);
         let Some(doc) = self
             .servers
@@ -318,7 +321,7 @@ impl LspManager {
         else {
             return;
         };
-        if doc.text == text {
+        if same_text(&doc.text, text) {
             return;
         }
         if let Some(server) = server
@@ -326,12 +329,12 @@ impl LspManager {
         {
             doc.version += 1;
             let change = if server.incremental_sync() {
-                anveg_lsp::incremental_change(&doc.text, text)
+                incremental_change(&doc.text, text)
             } else {
                 lsp_types::TextDocumentContentChangeEvent {
                     range: None,
                     range_length: None,
-                    text: text.to_owned(),
+                    text: text.to_string(),
                 }
             };
             if let Some(uri) = anveg_lsp::path_to_uri(path) {
@@ -344,7 +347,7 @@ impl LspManager {
                 });
             }
         }
-        doc.text = text.to_owned();
+        doc.text = text.clone();
     }
 
     pub fn saved(&mut self, key: &ServerKey, path: &Path) {
@@ -532,7 +535,7 @@ fn send_open(server: &LanguageServer, path: &Path, doc: &OpenDoc) {
             uri,
             language_id: doc.language_id.clone(),
             version: doc.version,
-            text: doc.text.clone(),
+            text: doc.text.to_string(),
         },
     });
 }
@@ -561,9 +564,8 @@ impl LspProvider {
     /// Make sure the server has the editor's latest text, then return it.
     fn synced(&self, text: &Rope, cx: &mut App) -> Option<Arc<LanguageServer>> {
         let manager = self.manager.upgrade()?;
-        let current = text.to_string();
         manager.update(cx, |m, _| {
-            m.change(&self.key, &self.path, &current);
+            m.change(&self.key, &self.path, text);
             m.server(&self.key)
         })
     }

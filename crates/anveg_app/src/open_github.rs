@@ -15,11 +15,12 @@ use gpui_cn::{Input, InputEvent, InputState, TitleBar};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, WindowBounds, WindowOptions, div, px, size,
+    Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
 use crate::actions::CloseWindow;
 use crate::model::{ModelEvent, model};
+use crate::task_list::TaskList;
 use crate::ui::Colors;
 
 struct CloneJob {
@@ -36,7 +37,7 @@ pub struct OpenFromGitHub {
     error: Option<String>,
     job: Option<CloneJob>,
     log_view: Entity<crate::op_log_view::OpLogView>,
-    _tasks: Vec<Task<()>>,
+    _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
@@ -102,7 +103,7 @@ impl OpenFromGitHub {
                 let log = model(cx).read(cx).github_log.clone();
                 crate::op_log_view::OpLogView::standalone("open-github-log", "GitHub log", log, false, 160., window, cx)
             }),
-            _tasks: Vec::new(),
+            _tasks: TaskList::default(),
             _subs: subs,
         };
         this.load(cx);
