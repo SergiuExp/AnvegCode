@@ -2735,6 +2735,7 @@ The follow-up to the idle CPU work. On macOS a visible window woke the app at ev
 
 **Manual checks (Mac)**
 - [ ] Idle CPU with and without the patch: start the app from a terminal, leave it alone for 15 seconds, run `scripts/measure-idle.sh 60`; then again with `ANVEG_KEEP_DISPLAY_LINK=1` set. Note both numbers here.
+  - First run by the owner (2026-12-22): 0.05% CPU and 139 MB, the same both ways. The idle goal is met, but this doesn't show what the patch does: a hidden or covered window gets no frames either way, and the script takes the first `anveg-code` process it finds. Compare idle wake-ups with the window in view.
 - [ ] After a minute idle: the first key, click, scroll and hover respond at once.
 - [ ] A quiet terminal: `sleep 10; echo done` shows without touching the app. A Claude session's output and status keep updating while you only watch.
 - [ ] Resize the window, enter and leave full screen, switch Spaces, minimize and restore, cover and uncover it: never blank or stale.
