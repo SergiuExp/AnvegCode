@@ -340,7 +340,8 @@ fn grid(state: Entity<TerminalState>, focused: bool) -> impl IntoElement {
                     && marked.is_none()
                     && cursor_in_grid(s.frame(), geometry)
                     && s.appearance().cursor_blinks(s.frame().cursor.blinking);
-                s.cursor.sync(blinking, cx, |s, cx| {
+                let activity = s.frame().revision;
+                s.cursor.sync(blinking, activity, cx, |s, cx| {
                     s.cursor.tick();
                     cx.notify();
                 });

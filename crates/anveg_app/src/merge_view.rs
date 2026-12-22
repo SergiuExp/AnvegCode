@@ -98,9 +98,14 @@ struct Whole {
 
 enum Loaded {
     Text {
-        base: String,
-        yours: (String, bool),
-        theirs: (String, bool),
+        yours: String,
+        theirs: String,
+        /// The file has CRLF line endings.
+        crlf: bool,
+        chunks: Vec<Chunk>,
+        /// The first result, and each chunk's lines in it.
+        result: String,
+        ranges: Vec<Range<usize>>,
     },
     Whole(Whole),
 }
@@ -245,7 +250,7 @@ impl MergeView {
                 };
                 return whole(why, yours, theirs);
             };
-            let (Some(yt), Some(tt)) = (decode(y), decode(t)) else {
+            let (Some((yt, crlf)), Some((tt, _))) = (decode(y), decode(t)) else {
                 return whole(
                     "This file is binary or too large to merge line by line.",
                     yours,
@@ -257,12 +262,18 @@ impl MergeView {
                 .and_then(decode)
                 .map(|(t, _)| t)
                 .unwrap_or_default();
+            // Here, not on the UI thread: comparing large files takes a while.
+            let chunks = merge3::chunks(&base, &yt, &tt);
+            let (result, ranges) = merge3::initial_result(&base, &yt, &tt, &chunks);
             Ok((
                 op,
                 Loaded::Text {
-                    base,
                     yours: yt,
                     theirs: tt,
+                    crlf,
+                    chunks,
+                    result,
+                    ranges,
                 },
             ))
         });
@@ -283,19 +294,20 @@ impl MergeView {
     }
 
     fn apply_loaded(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
-        let (base, yours, theirs) = match loaded {
+        let (yours, theirs, crlf, chunks, result, ranges) = match loaded {
             Loaded::Whole(w) => {
                 self.whole = Some(w);
                 return;
             }
             Loaded::Text {
-                base,
                 yours,
                 theirs,
-            } => (base, yours, theirs),
+                crlf,
+                chunks,
+                result,
+                ranges,
+            } => (yours, theirs, crlf, chunks, result, ranges),
         };
-        let chunks = merge3::chunks(&base, &yours.0, &theirs.0);
-        let (result, ranges) = merge3::initial_result(&base, &yours.0, &theirs.0, &chunks);
         self.choices = chunks
             .iter()
             .map(|c| match c.kind {
@@ -314,7 +326,7 @@ impl MergeView {
                 Kind::Conflict => Choice::default(),
             })
             .collect();
-        self.crlf = yours.1;
+        self.crlf = crlf;
         self.chunks = Rc::new(chunks);
         self.ranges = Rc::new(ranges);
         let lang = {
@@ -333,12 +345,12 @@ impl MergeView {
             state.update(cx, |s, cx| s.set_readonly(readonly, cx));
             state
         };
-        let left = make(yours.0.clone(), true, window, cx);
+        let left = make(yours.clone(), true, window, cx);
         let middle = make(result.clone(), false, window, cx);
-        let right = make(theirs.0.clone(), true, window, cx);
-        self.yours = rope_change::shared(left.read(cx).text(), &yours.0);
+        let right = make(theirs.clone(), true, window, cx);
+        self.yours = rope_change::shared(left.read(cx).text(), &yours);
         self.result = rope_change::shared(middle.read(cx).text(), &result);
-        self.theirs = rope_change::shared(right.read(cx).text(), &theirs.0);
+        self.theirs = rope_change::shared(right.read(cx).text(), &theirs);
         for s in [&left, &middle, &right] {
             self._subs.push(cx.observe(s, |_, _, cx| cx.notify()));
         }

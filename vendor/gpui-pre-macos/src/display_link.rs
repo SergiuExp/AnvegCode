@@ -63,7 +63,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, btree_map},
     ffi::c_void,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -359,6 +362,41 @@ impl Drop for WindowFrameSource {
     }
 }
 
+/// Anveg patch: never leave the link, as without the patch. For comparing
+/// the two, and for ruling the patch out when a window looks frozen.
+static KEEP_RUNNING: LazyLock<AtomicBool> =
+    LazyLock::new(|| AtomicBool::new(std::env::var_os("ANVEG_KEEP_DISPLAY_LINK").is_some()));
+
+static REFRESHES: AtomicU64 = AtomicU64::new(0);
+static PRESENTED: AtomicU64 = AtomicU64::new(0);
+static JOINS: AtomicU64 = AtomicU64::new(0);
+
+/// Anveg patch: what all windows did since the app started.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    /// Display refreshes that reached the app's main thread.
+    pub refreshes: u64,
+    /// Frames drawn.
+    pub presented: u64,
+    /// How often a paused window joined the display link again.
+    pub joins: u64,
+}
+
+pub fn frame_stats() -> FrameStats {
+    FrameStats {
+        refreshes: REFRESHES.load(Ordering::Relaxed),
+        presented: PRESENTED.load(Ordering::Relaxed),
+        joins: JOINS.load(Ordering::Relaxed),
+    }
+}
+
+/// Anveg patch: turn the pausing off (`true`) or on for all windows, and
+/// return what it was. A window that is paused already joins the link again
+/// at its next frame, so refresh the windows after turning it off.
+pub fn set_keep_display_link(keep: bool) -> bool {
+    KEEP_RUNNING.swap(keep, Ordering::Relaxed)
+}
+
 /// Anveg patch: a window's frame source that runs only while there is
 /// something to draw.
 ///
@@ -375,9 +413,6 @@ pub struct WindowFrames {
     /// (hidden, or drawing synchronously).
     display_id: Cell<Option<CGDirectDisplayID>>,
     demand: FrameDemand,
-    /// Never leave the link, as without the patch: for comparing the two,
-    /// and for ruling the patch out when a window looks frozen.
-    keep_running: bool,
 }
 
 impl WindowFrames {
@@ -386,7 +421,6 @@ impl WindowFrames {
             source: RefCell::default(),
             display_id: Cell::new(None),
             demand: FrameDemand::default(),
-            keep_running: std::env::var_os("ANVEG_KEEP_DISPLAY_LINK").is_some(),
         }
     }
 
@@ -429,6 +463,7 @@ impl WindowFrames {
         if let Some(source) = self.source.borrow_mut().as_mut()
             && source.registration.is_none()
         {
+            JOINS.fetch_add(1, Ordering::Relaxed);
             source.start(display_id).log_err();
             // Nothing was presented for many refreshes, so draw right away
             // rather than when the link has started.
@@ -437,18 +472,20 @@ impl WindowFrames {
     }
 
     pub fn did_present(&self) {
+        PRESENTED.fetch_add(1, Ordering::Relaxed);
         self.demand.wanted();
     }
 
     /// GPUI is about to handle a refresh.
     pub fn begin_frame(&self) -> Option<(Instant, FrameRequestSource)> {
+        REFRESHES.fetch_add(1, Ordering::Relaxed);
         self.demand.begin_tick();
         self.source.borrow().as_ref()?.take_signal()
     }
 
     /// GPUI handled the refresh: leave the link when idle.
     pub fn end_frame(&self) {
-        if !self.keep_running
+        if !KEEP_RUNNING.load(Ordering::Relaxed)
             && self.demand.is_idle()
             && let Some(source) = self.source.borrow_mut().as_mut()
         {

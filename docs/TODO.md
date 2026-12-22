@@ -83,4 +83,4 @@ For any Claude session, show **which files it changed and how**, let the user re
 
 ## Smaller items left open
 
-- Confirm the bundle identifier (`dev.anveg.code` is a placeholder in `scripts/bundle-macos.sh`).
+- Decide on the display-link patch from the owner's idle report (Anveg Code ▸ Measure Idle Use…). Then remove the temporary parts: `crates/anveg_app/src/idle_monitor.rs`, `crates/anveg_core/src/idle_report.rs`, the `MeasureIdleUse` action and menu item, the `libc` and `gpui-pre-macos` entries in the `Cargo.toml` files (not the `[patch]` one, unless the patch goes too), and `frame_stats` and `set_keep_display_link` in `vendor/gpui-pre-macos`.

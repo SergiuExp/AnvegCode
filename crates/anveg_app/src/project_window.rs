@@ -694,9 +694,14 @@ impl ProjectWindow {
     }
 
     fn apply_sessions(&mut self, sessions: Vec<SessionInfo>, cx: &mut Context<Self>) {
+        let placeholders = self.pending_new.len();
         // Placeholders whose transcript appeared are dropped.
         self.pending_new
             .retain(|p| !sessions.iter().any(|s| s.id == p.id));
+        // Most re-scans find nothing new: don't redraw the window for them.
+        if self.pending_new.len() == placeholders && self.sessions == sessions {
+            return;
+        }
         self.sessions = sessions;
         self.rebuild_rows(cx);
     }
@@ -1343,6 +1348,7 @@ impl ProjectWindow {
         } else {
             self.refresh(cx);
         }
+        cx.notify();
         self.after_status_change(cx);
         self.show_current(window, cx);
     }

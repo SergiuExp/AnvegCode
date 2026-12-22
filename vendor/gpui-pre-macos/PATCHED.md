@@ -14,6 +14,8 @@ GPUI already tells the platform when it needs a frame, through `PlatformWindow::
 
 The patched code is marked "Anveg patch". Starting the app with `ANVEG_KEEP_DISPLAY_LINK=1` turns it off.
 
+For the app's temporary idle report (Anveg Code ▸ Measure Idle Use…), the crate also exports `set_keep_display_link`, which does the same while the app runs, and `frame_stats`, which counts refreshes, drawn frames and rejoins.
+
 Test: `src/frame_demand.rs` has no platform code, so its tests run anywhere:
 
     rustc --edition 2024 --test -A dead_code -o /tmp/frame-demand vendor/gpui-pre-macos/src/frame_demand.rs && /tmp/frame-demand

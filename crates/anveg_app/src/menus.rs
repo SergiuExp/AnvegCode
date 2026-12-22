@@ -146,6 +146,8 @@ pub fn install(cx: &App) {
             MenuItem::action("About Anveg Code", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
+            // Temporary: see `idle_monitor`.
+            MenuItem::action("Measure Idle Use…", MeasureIdleUse),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

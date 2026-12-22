@@ -9,6 +9,7 @@ actions!(
     [
         Quit,
         About,
+        MeasureIdleUse,
         OpenSettings,
         OpenFolder,
         OpenFromGitHub,

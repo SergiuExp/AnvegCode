@@ -62,7 +62,7 @@ scripts/bundle-macos.sh
 This builds `dist/Anveg Code.app` with the helper inside, and signs it ad hoc for local use. Options:
 
 - `UNIVERSAL=1 scripts/bundle-macos.sh` builds for both Apple silicon and Intel.
-- `BUNDLE_ID=…` overrides the placeholder identifier `dev.anveg.code`.
+- `BUNDLE_ID=…` overrides the identifier `com.netforza.anveg.com`.
 
 Notifications only work from the bundled app; under `cargo run` they are written to the log.
 
@@ -78,6 +78,10 @@ This builds the bundle (as above) and installs it as `/Applications/Anveg Code.a
 - `UNIVERSAL=1` and `BUNDLE_ID=…` work as for `bundle-macos.sh`.
 
 Your settings, projects and notes stay where they are, in `~/Library/Application Support/Anveg Code/`.
+
+### Measure idle use (temporary)
+
+**Anveg Code ▸ Measure Idle Use…** measures CPU, wake-ups and frames for about 2½ minutes while the app is left alone, with the pausing of idle windows on and off in turn, and offers a report to copy. The report holds numbers only.
 
 ## Checks
 

@@ -57,6 +57,10 @@ shell-words = "1"
 tempfile = "3"
 futures = "0.3"
 objc2 = "0.6"
+# Temporary, for the idle report: the process's own counters, and the patched
+# macOS backend's frame counters. Both are in the tree already.
+libc = "=0.2.191"
+gpui-pre-macos = { version = "=0.3.10", default-features = false }
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-user-notifications = "0.3"

@@ -44,6 +44,8 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+// Anveg patch: for the app's idle report.
+pub use display_link::{FrameStats, frame_stats, set_keep_display_link};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

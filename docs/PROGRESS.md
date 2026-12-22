@@ -2708,7 +2708,7 @@ The owner asked for CPU use near zero when idle, and less memory. Measured first
 **Not done**
 - On macOS GPUI asks for a frame at every screen refresh while a window is visible, even with nothing to draw (done next, below).
 - The whole text is copied on every key in the editor; finished tasks are kept until their view closes.
-- The terminal's cursor blink setting (off by default) still blinks without end.
+- The terminal's cursor blink setting (off by default) still blinks without end (fixed below, "App identifier, idle report, small fixes").
 
 **Manual checks (Mac)**
 - [ ] `scripts/measure-idle.sh 60` with nothing focused, and with the caret in an editor left alone for 15 seconds: note both numbers here.
@@ -2852,3 +2852,32 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 **Manual checks (Mac)**
 - [ ] Stage several changes one after the other down a long file: the view stays put each time.
 - [ ] The same with Unstage in the staged view.
+
+---
+
+## App identifier, idle report, small fixes (2026-12-22)
+
+**Identifier**
+- The app is now `com.netforza.anveg.com` (owner's choice; it was the placeholder `dev.anveg.code`). Projects, settings and notes don't depend on it. The Keychain service keeps its old name on purpose, so the GitHub sign-in stays.
+- `scripts/install-macos.sh` asks the installed copy to quit by the identifier in that copy's Info.plist. It used the new one, which an older copy doesn't have.
+
+**Idle report (temporary)**
+- Anveg Code ▸ Measure Idle Use… answers whether the display-link patch is worth keeping: CPU time alone was too coarse (0.05% either way). It measures 4 × 30 s with the pausing on, off, on, off, and offers a report to copy: CPU, interrupt and idle wake-ups, context switches, instructions, the kernel's energy counter, screen refreshes and drawn frames. It warns when the window wasn't in view or the app was busy. Numbers only: no names or paths. It is also in the log.
+- The patched macOS backend can switch the pausing while running, and counts frames. `ANVEG_KEEP_DISPLAY_LINK=1` still works.
+- `docs/TODO.md` lists what to remove afterwards.
+
+**Fixes**
+- With terminal cursor blink on, the cursor stays on after 10 quiet seconds instead of blinking (and redrawing) forever. Output, typing or focus starts it again.
+- The window no longer redraws when a re-scan of the sessions finds nothing new.
+- Opening a conflicted file compares the versions on a background thread.
+
+**Verified**
+- 257 gpui-cn tests, with a new one for the cursor; 4 new tests for the report.
+- In the app (Linux, debug): a full measurement through to the clipboard (the macOS counters show as dashes there). A focused terminal with blink on: about 14% CPU for 10 seconds, then 1%; typing started it again. A 16,000-line conflicted file opens with its 426 merged changes and 71 conflicts. A new session's transcript appeared in the list and went when deleted.
+- **Not run on a Mac:** the macOS counters and switch, and both scripts' changes. The Rust code type-checks for macOS.
+
+**Manual checks (Mac)**
+- [ ] With the old version open, `scripts/install-macos.sh --open`: it quits the old one, installs and opens the new one, with the same projects. GitHub is still signed in.
+- [ ] Allow notifications when asked, then get one from a finished session.
+- [ ] Measure Idle Use…: no warning in the report. Paste the report into the chat, and note its averages here.
+- [ ] With terminal cursor blink on: it stops blinking after about 10 seconds and starts again on a key.

@@ -21,6 +21,7 @@ mod git_panel;
 mod github;
 mod logs_panel;
 mod op_log_view;
+mod idle_monitor;
 mod image_view;
 mod languages;
 mod lsp_manager;
@@ -179,6 +180,8 @@ fn install_actions(cx: &mut App) {
             m.update_projects(cx, |p| p.projects.retain(|x| open.contains(&x.id)))
         });
     });
+    // Deferred: it asks in the window the menu was used in.
+    cx.on_action(|_: &MeasureIdleUse, cx| cx.defer(idle_monitor::start));
     cx.on_action(|_: &About, cx| {
         let version = env!("CARGO_PKG_VERSION");
         let claude = model(cx)

@@ -28,6 +28,7 @@ uuid.workspace = true
 shell-words.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui-pre-macos.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSBundle", "NSString", "NSError", "NSUserDefaults", "NSNotification", "NSOperation", "block2"] }
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSDockTile", "NSResponder"] }
