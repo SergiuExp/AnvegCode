@@ -72,10 +72,22 @@ impl TreeRow {
     }
 }
 
+/// What the watcher saw.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Changed {
+    /// Something directly in this folder.
+    In(PathBuf),
+    /// An ignore file: what is hidden may differ in any folder.
+    Ignores,
+}
+
 pub struct FilesPanel {
     roots: Vec<PathBuf>,
     expanded: BTreeSet<PathBuf>,
     children: HashMap<PathBuf, Vec<DirEntry>>,
+    /// The latest listing asked for, per folder: listings run side by side,
+    /// and an older one may finish last.
+    listings: HashMap<PathBuf, u64>,
     errors: HashMap<PathBuf, String>,
     show_ignored: bool,
     rows: Vec<TreeRow>,
@@ -85,7 +97,7 @@ pub struct FilesPanel {
     scroll: UniformListScrollHandle,
     menu: Entity<MenuState>,
     watches: HashMap<PathBuf, fswatch::Subscription>,
-    watch_tx: futures::channel::mpsc::UnboundedSender<PathBuf>,
+    watch_tx: futures::channel::mpsc::UnboundedSender<Changed>,
     focus: FocusHandle,
     _tasks: TaskList,
     _subs: Vec<gpui_kit::Subscription>,
@@ -107,16 +119,21 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<PathBuf>();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Changed>();
         let listen = cx.spawn_in(window, async move |this, cx| {
-            while let Some(dir) = rx.next().await {
-                let mut dirs = BTreeSet::from([dir]);
-                while let Ok(d) = rx.try_recv() {
-                    dirs.insert(d);
+            while let Some(first) = rx.next().await {
+                let mut changed = BTreeSet::from([first]);
+                while let Ok(c) = rx.try_recv() {
+                    changed.insert(c);
                 }
                 let ok = this.update(cx, |this, cx| {
-                    for d in dirs {
-                        this.list(d, cx);
+                    if changed.contains(&Changed::Ignores) {
+                        return this.refresh(cx);
+                    }
+                    for c in changed {
+                        if let Changed::In(dir) = c {
+                            this.list(dir, cx);
+                        }
                     }
                 });
                 if ok.is_err() {
@@ -128,6 +145,13 @@ impl FilesPanel {
         let subs = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&menu, |_, _, cx| cx.notify()),
+            // Back from another app: a net for changes no watcher reported
+            // (a network folder, or while the Mac slept).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.visible && window.is_window_active() {
+                    this.refresh(cx);
+                }
+            }),
         ];
         let mut expanded: BTreeSet<PathBuf> = saved_expanded
             .into_iter()
@@ -140,6 +164,7 @@ impl FilesPanel {
             roots,
             expanded,
             children: HashMap::new(),
+            listings: HashMap::new(),
             errors: HashMap::new(),
             show_ignored: false,
             rows: Vec::new(),
@@ -187,23 +212,44 @@ impl FilesPanel {
         };
         let tx = self.watch_tx.clone();
         let d = dir.to_path_buf();
-        let sub = service.subscribe(dir, false, move |_| {
-            let _ = tx.unbounded_send(d.clone());
+        let sub = service.subscribe(dir, false, move |paths| {
+            let ignores = |p: &PathBuf| p.file_name().is_some_and(|n| n == ".gitignore" || n == ".ignore");
+            let _ = tx.unbounded_send(if paths.iter().any(ignores) {
+                Changed::Ignores
+            } else {
+                Changed::In(d.clone())
+            });
         });
         self.watches.insert(dir.to_path_buf(), sub);
     }
 
+    /// List every open folder again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        for dir in self.expanded.clone() {
+            self.list(dir, cx);
+        }
+    }
+
     /// (Re)list one folder in the background.
     fn list(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let latest = self.listings.entry(dir.clone()).or_default();
+        *latest += 1;
+        let listing = *latest;
         let show_ignored = self.show_ignored;
         let d = dir.clone();
         let task = cx.background_spawn(async move { files::list_dir(&d, show_ignored) });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.listings.get(&dir) != Some(&listing) {
+                    return;
+                }
                 match result {
                     Ok(entries) => {
-                        this.errors.remove(&dir);
+                        let had_error = this.errors.remove(&dir).is_some();
+                        if !had_error && this.children.get(&dir) == Some(&entries) {
+                            return;
+                        }
                         this.children.insert(dir.clone(), entries);
                     }
                     Err(e) => {
@@ -227,9 +273,9 @@ impl FilesPanel {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.to_path_buf());
             self.watch(dir, cx);
-            if !self.children.contains_key(dir) {
-                self.list(dir.to_path_buf(), cx);
-            }
+            // Always: a closed folder isn't watched, so what was listed
+            // before may be old. It shows until the new list is there.
+            self.list(dir.to_path_buf(), cx);
         } else {
             // Collapse: stop watching it and everything below.
             self.watches.retain(|p, _| !p.starts_with(dir));
@@ -1029,18 +1075,12 @@ impl FilesPanel {
                 .toggled(self.show_ignored)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.show_ignored = !this.show_ignored;
-                    for dir in this.expanded.clone() {
-                        this.list(dir, cx);
-                    }
+                    this.refresh(cx);
                     cx.notify();
                 })),
             )
             .child(tool("files-refresh", IconName::RefreshCw, "Refresh").on_click(cx.listener(
-                |this, _, _, cx| {
-                    for dir in this.expanded.clone() {
-                        this.list(dir, cx);
-                    }
-                },
+                |this, _, _, cx| this.refresh(cx),
             )))
     }
 }

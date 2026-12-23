@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -51,8 +51,10 @@ fn is_change(kind: &notify::EventKind) -> bool {
 
 /// A file watcher that reports changes in batches. Dropping it stops it.
 pub struct Debouncer {
-    // Owns the sending end of the channel: when it goes, the thread ends.
+    // These own the sending ends of the channel: when they go, the thread
+    // ends.
     watcher: RecommendedWatcher,
+    tx: Sender<notify::Result<Event>>,
 }
 
 impl Debouncer {
@@ -60,13 +62,14 @@ impl Debouncer {
     /// first change of a burst; changes after that make the next batch.
     pub fn new(delay: Duration, on_batch: impl FnMut(Batch) + Send + 'static) -> Result<Self> {
         let (tx, rx) = channel();
+        let events = tx.clone();
         let watcher = notify::recommended_watcher(move |event| {
-            let _ = tx.send(event);
+            let _ = events.send(event);
         })?;
         std::thread::Builder::new()
             .name("anveg-fs-events".to_owned())
             .spawn(move || run(&rx, delay, on_batch))?;
-        Ok(Self { watcher })
+        Ok(Self { watcher, tx })
     }
 
     pub fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
@@ -75,6 +78,12 @@ impl Debouncer {
 
     pub fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
         self.watcher.unwatch(path)
+    }
+
+    /// Report a [`Batch::rescan`], as when the system dropped events.
+    pub fn look_again(&self) {
+        let event = Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        let _ = self.tx.send(Ok(event));
     }
 }
 

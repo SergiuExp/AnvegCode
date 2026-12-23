@@ -2881,3 +2881,32 @@ At 5 MB, handling the key itself went from about 31 ms to 6 ms. Most of what rem
 - [ ] Allow notifications when asked, then get one from a finished session.
 - [ ] Measure Idle Use…: no warning in the report. Paste the report into the chat, and note its averages here.
 - [ ] With terminal cursor blink on: it stops blinking after about 10 seconds and starts again on a key.
+
+---
+
+## Files that didn't show in the Files tab (2026-12-23)
+
+The owner missed a file that had been created.
+
+**Fixed**
+- A closed folder isn't watched, but opening it again showed the list from before without reading the folder, so files made meanwhile never appeared. Opening a folder now always lists it again; the old list shows until the new one is there.
+- macOS: `notify` has one event stream for all paths and restarts it, from "now", each time a path is added or removed (opening a folder or a file). A change in between was lost. After a restart, everything that watches files now looks again.
+- macOS reports real paths, so a folder opened through a symbolic link never got its events. Both spellings match now.
+- Two listings of one folder could finish in the wrong order, leaving the older one. Only the latest counts.
+- A changed `.gitignore` or `.ignore` lists all open folders again, not only its own.
+
+**Added**
+- The open folders are listed again when the app comes to the front: a net for changes that nothing reports (network folders, sleep). A list that didn't change doesn't redraw.
+
+**Not changed**
+- Files that `.gitignore` covers stay hidden until Show Ignored Files (the eye button) is on.
+
+**Verified (Linux, debug build)**
+- Open a folder, close it, create a file in it, open it: missing in the old build, there in the new one. A pattern added to `.gitignore` hid a file in an open subfolder, and it came back when removed. With file watching unavailable, a new file appeared when the window was activated again.
+- New tests: a new watch makes the others look again (with the macOS behaviour switched on), and matching through a link.
+- **Not run on a Mac:** the macOS stream itself. The code type-checks.
+
+**Manual checks (Mac)**
+- [ ] Open a folder, close it, have Claude create a file in it, open it: the file is there.
+- [ ] With a folder open, have Claude create files while you open and close other folders: all of them show.
+- [ ] Create a file in Finder in an open folder, and come back: it's there.

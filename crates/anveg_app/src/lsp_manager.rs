@@ -254,10 +254,13 @@ impl LspManager {
                 .map(|root| {
                     let tx = self.tx.clone();
                     let key = key.clone();
+                    let top = root.clone();
                     watch.subscribe(root, true, move |paths| {
                         let paths: Vec<PathBuf> = paths
                             .iter()
-                            .filter(|p| !is_noise(p))
+                            // The root itself means "look again", which a
+                            // server has no use for.
+                            .filter(|p| !is_noise(p) && **p != top)
                             .cloned()
                             .collect();
                         if !paths.is_empty() {
