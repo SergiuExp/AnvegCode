@@ -75,6 +75,8 @@ struct PlanView {
     /// Some limit was ever reported (a Pro, Max or Ultra plan).
     known: bool,
     updated_ms: i64,
+    /// Claude Code is being asked for the numbers right now.
+    reading: bool,
     /// This session's estimated cost, in cents.
     cost_cents: Option<u64>,
     /// "Limit reached · resets 3:45pm" while this session is held up.
@@ -490,6 +492,7 @@ impl ProjectWindow {
             seven_day,
             known: m.plan_usage.is_known(),
             updated_ms: m.plan_usage.updated_ms,
+            reading: m.plan_reading,
             cost_cents: self.running.get(id).and_then(|r| r.line.as_ref()).and_then(|l| l.cost_cents),
             limit: self.limit_label(id, cx),
             status_line_on: m.settings.session_status_line,
@@ -549,6 +552,9 @@ impl ProjectWindow {
             .on_open_change(move |open, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.usage_panel = open.then_some(pane);
+                    if open {
+                        model(cx).update(cx, |m, cx| m.read_plan_usage(cx));
+                    }
                     cx.notify();
                 });
             })
@@ -712,11 +718,12 @@ fn plan_panel(
             .items_baseline()
             .justify_between()
             .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Plan usage"))
-            .children((view.updated_ms > 0).then(|| {
-                div()
-                    .text_xs()
-                    .text_color(c.muted_foreground)
-                    .child(format!("Updated {}", relative(view.updated_ms, view.now * 1000)))
+            .children((view.reading || view.updated_ms > 0).then(|| {
+                div().text_xs().text_color(c.muted_foreground).child(if view.reading {
+                    "Updating…".to_owned()
+                } else {
+                    format!("Updated {}", relative(view.updated_ms, view.now * 1000))
+                })
             })),
     );
     if let Some(limit) = &view.limit {
@@ -765,6 +772,7 @@ fn plan_panel(
             )
             .child(bar(width - 8., percent, fill, c.border))
             .child(div().text_xs().text_color(c.muted_foreground).child(match window {
+                Some(w) if w.resets_at == 0 => "Starts with your next message".to_owned(),
                 Some(w) => format!(
                     "Resets {} · {}",
                     local_reset_label(w.resets_at, view.now),
@@ -779,11 +787,11 @@ fn plan_panel(
             .child(limit_row("5-hour limit", view.five_hour))
             .child(limit_row("Weekly limit (all models)", view.seven_day));
         panel = panel.child(div().text_xs().text_color(c.muted_foreground).child(
-            "One plan for every session, Claude Code elsewhere and claude.ai. Updates after each reply.",
+            "One plan for every session, Claude Code elsewhere and claude.ai. Updates after each reply, when a session starts and when you open this.",
         ));
     } else {
         let why = if view.status_line_on {
-            "Shows after Claude's first reply, on a Pro, Max or Ultra plan. With an API key there are no plan limits."
+            "Shows on a Pro, Max or Ultra plan, at the latest after Claude's first reply. With an API key there are no plan limits."
         } else {
             "Turn on “Context, plan usage, model and effort above sessions” in Settings to see the 5-hour and weekly limits here."
         };

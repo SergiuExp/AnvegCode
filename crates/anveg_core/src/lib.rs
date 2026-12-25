@@ -25,6 +25,7 @@ pub mod merge3;
 pub mod notes;
 pub mod path_tree;
 pub mod paths;
+pub mod plan_read;
 pub mod procinfo;
 pub mod process;
 pub mod project_switcher;

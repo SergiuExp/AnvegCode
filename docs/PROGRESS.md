@@ -2910,3 +2910,38 @@ The owner missed a file that had been created.
 - [ ] Open a folder, close it, have Claude create a file in it, open it: the file is there.
 - [ ] With a folder open, have Claude create files while you open and close other folders: all of them show.
 - [ ] Create a file in Finder in an open folder, and come back: it's there.
+
+---
+
+## Plan usage when a session starts (2026-12-25)
+
+The owner started a new session and the meter still showed the numbers from older sessions; `/usage` in Claude Code had the right ones.
+
+**Why.** Claude Code gives the status line the plan's limits only after a session's first reply. A new session had nothing to report, so the meter kept the last numbers any session had sent. Use elsewhere (claude.ai, another terminal) was invisible until the next reply here.
+
+**Fixed**
+- When a session starts, and when the usage panel opens, the app asks Claude Code for what `/usage` shows (`anveg_core::plan_read`): `claude --print` with a `get_usage` control request and no prompt. No model runs, so it doesn't count against the plan. Claude Code uses its own sign-in; the app never sees it. `--safe-mode --strict-mcp-config --no-session-persistence`: none of the user's hooks, plugins or MCP servers run, and no session is saved.
+- At most once a minute, not while the numbers are under a minute old, and 5 minutes after a failure. There is no timer: nothing runs while the app is idle.
+- A fresh reading replaces the numbers, also with lower ones. Before, a lower number in the same window was always refused, so another account or plan kept showing the old one until the reset.
+- An idle session whose status line runs again (a mode change) with its old numbers no longer counts as news, so "Updated … ago" is right and old numbers can't undo a reading.
+- Reset times up to 2 minutes apart are the same window: the status line has whole seconds, `/usage` fractions.
+- A 5-hour window that hasn't started since the last reset shows 0% and "Starts with your next message", not "–".
+
+This changes the earlier rule "no extra requests" (2026-11-28): Claude Code now makes one small request when a session starts.
+
+**Known limits**
+- The Agent SDK calls `get_usage` experimental. If it changes, or in a Claude Code without `--safe-mode`, the reading fails (a line in the log) and the meter works as before, from the status line.
+- When Claude Code's usage page limits requests, it gives its last numbers, up to an hour old. Those only fill gaps and don't count as an update.
+- A session left alone doesn't refresh the meter; opening the panel does.
+
+**Verified (Linux)**
+- Claude Code 2.1.358 itself, with a made-up sign-in and a local stand-in for its server (nothing left the machine): the answer has both limits after 0.3 s; it waits for a slow server (4 s); a just-reset window has no reset time; refused requests give old numbers without `model_scoped`, or none; no prompt is sent and no session is saved.
+- In the app with fake-claude (it now answers the request from a `fake-usage` file, and like Claude Code leaves the limits out before the first reply): a new session showed 61% before anything was typed; a second one within the minute did not ask again; after use elsewhere, the next new session showed 66%; opening the panel took over a lower number and showed "0% used · Starts with your next message"; a reply updated the meter as before.
+- New tests: fresh and old readings, repeated reports, a window that hasn't started, Claude Code's answers and refusals, and the whole reading against fake-claude.
+- **Not run on a Mac**, or with a real sign-in.
+
+**Manual checks (Mac)**
+- [ ] Use Claude elsewhere (claude.ai or a terminal), then start a session here: within a second or two the meter matches `/usage`, before you type anything.
+- [ ] Open the usage panel after a few minutes: it says "Updating…", then "Updated just now".
+- [ ] Start a session after the 5-hour limit has reset: 0% and "Starts with your next message", or the new window's numbers.
+- [ ] No keychain prompt appears when a session starts.

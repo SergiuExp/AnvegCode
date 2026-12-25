@@ -105,3 +105,22 @@ fn worktree_sessions_land_in_their_own_group() -> anyhow::Result<()> {
     assert_eq!(list[0].worktree.as_deref(), Some("feature"));
     Ok(())
 }
+
+#[test]
+fn plan_usage_is_read_through_claude() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut env = anveg_core::claude_env::EnvMap::new();
+    env.insert("PATH".into(), std::env::var("PATH")?);
+    env.insert("CLAUDE_CONFIG_DIR".into(), tmp.path().to_string_lossy().into_owned());
+    let read = || anveg_core::plan_read::read_plan_usage(&fake_claude(), &env, tmp.path());
+    assert_eq!(read()?, None, "no plan");
+
+    std::fs::write(tmp.path().join("fake-usage"), "0 61\n")?;
+    let got = read()?.ok_or_else(|| anyhow::anyhow!("no limits"))?;
+    assert!(got.fresh);
+    assert_eq!(got.five_hour.map(|w| (w.used_percentage, w.resets_at)), Some((0, 0)));
+    assert_eq!(got.seven_day.map(|w| w.used_percentage), Some(61));
+    // Asking leaves no session behind.
+    assert!(!tmp.path().join("projects").exists());
+    Ok(())
+}

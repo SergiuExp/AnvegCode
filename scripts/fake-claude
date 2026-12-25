@@ -29,6 +29,27 @@ case "${1:-}" in
   agents) echo "[]"; exit 0 ;;
 esac
 
+# `--print --input-format stream-json`: answer the plan usage request, as
+# Claude Code's /usage reads it. "5-hour% weekly%" comes from
+# $CLAUDE_CONFIG_DIR/fake-usage; without the file there is no plan. Each
+# reading adds a line to fake-usage.log next to it.
+case " $* " in
+  *" --input-format stream-json "*)
+    cat >/dev/null
+    echo reading >> "$CONFIG_DIR/fake-usage.log"
+    if read -r u5 u7 2>/dev/null < "$CONFIG_DIR/fake-usage"; then
+      t=$(date +%s)
+      iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.500000+00:00 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%S.500000+00:00; }
+      r5="\"$(iso $((t + 3 * 3600)))\""
+      [ "$u5" = 0 ] && r5=null
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"u","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":%d,"resets_at":%s},"seven_day":{"utilization":%d,"resets_at":"%s"},"model_scoped":[]}}}}\n' \
+        "$u5" "$r5" "$u7" "$(iso $((t + 4 * 86400)))"
+    else
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"u","response":{"rate_limits_available":false,"rate_limits":null}}}'
+    fi
+    exit 0 ;;
+esac
+
 session_id=""
 resume_id=""
 fork=0
@@ -94,6 +115,8 @@ five_reset=$((start + 2 * 3600 + 14 * 60))
 week_reset=$((start + 4 * 86400 + 3 * 3600))
 rate_limits() {
   [ -n "${FAKE_CLAUDE_API_KEY:-}" ] && return 0
+  # Like Claude Code: nothing before the session's first reply.
+  [ "$cents" = 0 ] && [ "$five" != 100 ] && return 0
   printf ',"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":%d},"seven_day":{"used_percentage":%d,"resets_at":%d}}' \
     "$five" "$five_reset" "$week" "$week_reset"
 }

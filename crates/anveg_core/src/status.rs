@@ -8,6 +8,7 @@
 //! `--settings <file>` are **merged** with the user's own hooks: both fire.
 //! So the app can add its hooks without touching `~/.claude/settings.json`.
 
+use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -54,8 +55,36 @@ pub struct StatusLineInfo {
 pub struct LimitWindow {
     /// 0–100.
     pub used_percentage: u8,
-    /// Unix seconds when the window starts over.
+    /// Unix seconds when the window starts over. 0: it has not started
+    /// (nothing used since the last reset).
     pub resets_at: i64,
+}
+
+/// Reset times of one window can differ a little: the status line has whole
+/// seconds, `/usage` a time like `23:59:59.94`.
+const SAME_RESET_SECS: i64 = 120;
+
+impl LimitWindow {
+    /// Whether the window has numbers for `now` (Unix seconds).
+    fn is_live(&self, now: i64) -> bool {
+        self.resets_at == 0 || self.resets_at > now
+    }
+
+    fn same_window(&self, other: &Self) -> bool {
+        (self.resets_at == 0) == (other.resets_at == 0)
+            && (self.resets_at - other.resets_at).abs() <= SAME_RESET_SECS
+    }
+}
+
+/// The plan's limits as Claude Code reads them for `/usage`
+/// ([`crate::plan_read`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanReading {
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
+    /// False when Claude Code could not ask just now and gave the last
+    /// numbers it had.
+    pub fresh: bool,
 }
 
 /// At or above this, a limit counts as reached.
@@ -68,40 +97,97 @@ const LIMIT_NEAR: u8 = 95;
 /// limits, so the app keeps one copy, merged from all of them.
 ///
 /// A session's status line can repeat numbers it got a while ago (it runs
-/// again on a mode change, say), so a report never lowers what is known:
-/// within one window (same reset time) use only grows, and a later reset
-/// time means a newer window.
+/// again on a mode change, say), so what a session said before is not news,
+/// and a report never lowers what is known: within one window use only
+/// grows, and a later reset time means a newer window. Only a fresh
+/// reading of the account ([`Self::set`]) replaces everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanUsage {
     pub five_hour: Option<LimitWindow>,
     pub seven_day: Option<LimitWindow>,
-    /// Unix ms of the latest report with numbers in it.
+    /// Unix ms of the latest news with numbers in it.
     pub updated_ms: i64,
+    /// What each session last reported, by terminal.
+    heard: HashMap<String, Heard>,
+}
+
+/// The parts of a session's status line that change with a reply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Heard {
+    five_hour: Option<LimitWindow>,
+    seven_day: Option<LimitWindow>,
+    cost_cents: Option<u64>,
+    context_tokens: Option<u64>,
 }
 
 impl PlanUsage {
-    /// Take in a status line report sent at `ts_ms`. Returns whether
-    /// anything changed.
-    pub fn merge(&mut self, line: &StatusLineInfo, ts_ms: i64) -> bool {
+    /// Take in a status line report that `source` (a terminal) sent at
+    /// `ts_ms`. Returns whether anything to show changed.
+    pub fn merge(&mut self, source: &str, line: &StatusLineInfo, ts_ms: i64) -> bool {
         if line.five_hour.is_none() && line.seven_day.is_none() {
             return false;
         }
-        let before = self.clone();
-        merge_window(&mut self.five_hour, line.five_hour);
-        merge_window(&mut self.seven_day, line.seven_day);
+        let new = Heard {
+            five_hour: line.five_hour,
+            seven_day: line.seven_day,
+            cost_cents: line.cost_cents,
+            context_tokens: line.context_tokens,
+        };
+        if let Some(old) = self.heard.insert(source.to_owned(), new) {
+            // Claude Code leaves a window out once it has reset, which says
+            // nothing new about the other one.
+            let same = |new: Option<LimitWindow>, old: Option<LimitWindow>| new.is_none() || new == old;
+            if same(new.five_hour, old.five_hour)
+                && same(new.seven_day, old.seven_day)
+                && new.cost_cents == old.cost_cents
+                && new.context_tokens == old.context_tokens
+            {
+                return false;
+            }
+        }
+        self.merge_windows(line.five_hour, line.seven_day, ts_ms)
+    }
+
+    fn merge_windows(&mut self, five: Option<LimitWindow>, week: Option<LimitWindow>, ts_ms: i64) -> bool {
+        let before = (self.five_hour, self.seven_day, self.updated_ms);
+        merge_window(&mut self.five_hour, five, ts_ms / 1000);
+        merge_window(&mut self.seven_day, week, ts_ms / 1000);
         // Up to date only when it says what is now known (an old report
         // with lower numbers is not news).
-        let agrees = |known: Option<LimitWindow>, new: Option<LimitWindow>| new.is_none() || new == known;
-        if agrees(self.five_hour, line.five_hour) && agrees(self.seven_day, line.seven_day) {
+        let agrees = |known: Option<LimitWindow>, new: Option<LimitWindow>| match (known, new) {
+            (_, None) => true,
+            (Some(k), Some(n)) => k.same_window(&n) && k.used_percentage == n.used_percentage,
+            (None, Some(_)) => false,
+        };
+        if agrees(self.five_hour, five) && agrees(self.seven_day, week) {
             self.updated_ms = self.updated_ms.max(ts_ms);
         }
-        *self != before
+        (self.five_hour, self.seven_day, self.updated_ms) != before
+    }
+
+    /// Take in what Claude Code read for the account at `ts_ms`. A fresh
+    /// reading replaces what is known, also with lower numbers (another
+    /// account or plan, or limits that were reset early).
+    pub fn set(&mut self, reading: &PlanReading, ts_ms: i64) -> bool {
+        if !reading.fresh {
+            // Claude Code could not ask and gave numbers up to an hour old:
+            // better than nothing, but they don't count as an update.
+            let updated = self.updated_ms;
+            let before = (self.five_hour, self.seven_day);
+            self.merge_windows(reading.five_hour, reading.seven_day, ts_ms);
+            self.updated_ms = updated;
+            return (self.five_hour, self.seven_day) != before;
+        }
+        self.five_hour = reading.five_hour;
+        self.seven_day = reading.seven_day;
+        self.updated_ms = self.updated_ms.max(ts_ms);
+        true
     }
 
     /// The windows that have not reset yet at `now` (Unix seconds): after
     /// its reset time a window's numbers are old.
     pub fn current(&self, now: i64) -> (Option<LimitWindow>, Option<LimitWindow>) {
-        let live = |w: Option<LimitWindow>| w.filter(|w| w.resets_at > now);
+        let live = |w: Option<LimitWindow>| w.filter(|w| w.is_live(now));
         (live(self.five_hour), live(self.seven_day))
     }
 
@@ -127,19 +213,21 @@ impl PlanUsage {
         [five, week]
             .into_iter()
             .flatten()
-            .filter(|w| w.used_percentage >= at_least)
+            .filter(|w| w.used_percentage >= at_least && w.resets_at > now)
             .map(|w| w.resets_at)
             .max()
     }
 }
 
-fn merge_window(known: &mut Option<LimitWindow>, new: Option<LimitWindow>) {
-    let Some(new) = new else { return };
+fn merge_window(known: &mut Option<LimitWindow>, new: Option<LimitWindow>, now: i64) {
+    // A window that has reset by now is no news.
+    let Some(new) = new.filter(|w| w.is_live(now)) else { return };
     match known {
-        Some(k) if k.resets_at == new.resets_at => {
+        Some(k) if k.same_window(&new) => {
             k.used_percentage = k.used_percentage.max(new.used_percentage);
         }
-        Some(k) if k.resets_at > new.resets_at => {}
+        // Older than a window still running.
+        Some(k) if k.is_live(now) && k.resets_at > new.resets_at => {}
         _ => *known = Some(new),
     }
 }
@@ -545,45 +633,123 @@ mod tests {
         }
     }
 
+    /// Unix ms for second `s`.
+    fn at(s: i64) -> i64 {
+        s * 1000
+    }
+
+    fn five(u: &PlanUsage) -> Option<u8> {
+        u.five_hour.map(|w| w.used_percentage)
+    }
+
     #[test]
     fn plan_usage_never_goes_back() {
         let mut u = PlanUsage::default();
-        assert!(!u.merge(&StatusLineInfo::default(), 1), "no limits: an API key");
+        assert!(!u.merge("a", &StatusLineInfo::default(), 1), "no limits: an API key");
         assert!(!u.is_known());
-        assert!(u.merge(&limits(Some((20, 1000)), Some((40, 9000))), 10));
+        assert!(u.merge("a", &limits(Some((20, 1000)), Some((40, 9000))), at(10)));
         assert!(u.is_known());
         // An older report from an idle session: same windows, less used.
-        assert!(!u.merge(&limits(Some((10, 1000)), Some((30, 9000))), 20));
-        assert_eq!(u.five_hour.map(|w| w.used_percentage), Some(20));
-        assert_eq!(u.updated_ms, 10);
-        // The same numbers again: still current.
-        assert!(u.merge(&limits(Some((20, 1000)), None), 25));
-        assert_eq!(u.updated_ms, 25);
+        assert!(!u.merge("b", &limits(Some((10, 1000)), Some((30, 9000))), at(20)));
+        assert_eq!(five(&u), Some(20));
+        assert_eq!(u.updated_ms, at(10));
+        // The same numbers from another session's reply: still current.
+        assert!(u.merge("b", &limits(Some((20, 1000)), None), at(25)));
+        assert_eq!(u.updated_ms, at(25));
         // More use in the same window.
-        assert!(u.merge(&limits(Some((35, 1000)), None), 30));
-        assert_eq!(u.five_hour.map(|w| w.used_percentage), Some(35));
+        assert!(u.merge("a", &limits(Some((35, 1000)), None), at(30)));
+        assert_eq!(five(&u), Some(35));
         assert_eq!(u.seven_day.map(|w| w.used_percentage), Some(40));
         // A new 5-hour window starts low; an older one cannot replace it.
-        assert!(u.merge(&limits(Some((2, 2000)), None), 40));
-        assert_eq!(u.five_hour, Some(LimitWindow { used_percentage: 2, resets_at: 2000 }));
-        assert!(!u.merge(&limits(Some((90, 1000)), None), 50));
+        assert!(u.merge("a", &limits(Some((2, 20_000)), None), at(40)));
+        assert_eq!(u.five_hour, Some(LimitWindow { used_percentage: 2, resets_at: 20_000 }));
+        assert!(!u.merge("b", &limits(Some((90, 1000)), None), at(50)));
         // After its reset time a window is not current.
-        assert_eq!(u.current(1999).0.map(|w| w.used_percentage), Some(2));
-        assert_eq!(u.current(2000).0, None);
-        assert!(u.current(2000).1.is_some());
+        assert_eq!(u.current(8999).0.map(|w| w.used_percentage), Some(2));
+        assert!(u.current(8999).1.is_some());
+        assert_eq!(u.current(9000).1, None);
+        assert_eq!(u.current(20_000).0, None);
+    }
+
+    #[test]
+    fn a_session_repeating_itself_is_not_news() {
+        let mut u = PlanUsage::default();
+        let mut line = limits(Some((20, 1000)), Some((40, 9000)));
+        line.cost_cents = Some(10);
+        assert!(u.merge("a", &line, at(10)));
+        // The status line ran again (a mode change): no newer numbers.
+        assert!(!u.merge("a", &line, at(50)));
+        assert_eq!(u.updated_ms, at(10));
+        // A reply that did not move the percentages: they are current.
+        line.cost_cents = Some(12);
+        assert!(u.merge("a", &line, at(60)));
+        assert_eq!(u.updated_ms, at(60));
+        // The 5-hour window reset and is left out; the week is old.
+        line.five_hour = None;
+        assert!(!u.merge("a", &line, at(1001)));
+        assert_eq!(u.updated_ms, at(60));
+    }
+
+    fn reading(five: (u8, i64), week: (u8, i64), fresh: bool) -> PlanReading {
+        let line = limits(Some(five), Some(week));
+        PlanReading { five_hour: line.five_hour, seven_day: line.seven_day, fresh }
+    }
+
+    #[test]
+    fn a_fresh_reading_replaces_what_is_known() {
+        let mut u = PlanUsage::default();
+        let old = limits(Some((80, 1000)), Some((40, 9000)));
+        u.merge("a", &old, at(10));
+        // Lower: another plan, or the limits were reset early.
+        assert!(u.set(&reading((12, 1000), (5, 9000), true), at(100)));
+        assert_eq!(five(&u), Some(12));
+        assert_eq!(u.updated_ms, at(100));
+        // The idle session repeating its old numbers does not undo it.
+        assert!(!u.merge("a", &old, at(110)));
+        assert_eq!(five(&u), Some(12));
+        // A reply does count, also with a reset time a second off.
+        assert!(u.merge("a", &limits(Some((13, 999)), Some((5, 9001))), at(120)));
+        assert_eq!(five(&u), Some(13));
+        assert_eq!(u.updated_ms, at(120));
+    }
+
+    #[test]
+    fn an_old_reading_only_fills_gaps() {
+        let mut u = PlanUsage::default();
+        u.merge("a", &limits(Some((50, 1000)), None), at(10));
+        assert!(u.set(&reading((30, 1000), (40, 9000), false), at(20)));
+        assert_eq!(five(&u), Some(50));
+        assert_eq!(u.seven_day.map(|w| w.used_percentage), Some(40));
+        assert_eq!(u.updated_ms, at(10), "old numbers are not an update");
+        assert!(!u.set(&reading((30, 1000), (40, 9000), false), at(30)));
+    }
+
+    #[test]
+    fn a_window_that_has_not_started() {
+        let mut u = PlanUsage::default();
+        u.merge("a", &limits(Some((90, 1000)), Some((40, 9000))), at(10));
+        // Read after the reset: nothing used, no reset time yet.
+        assert!(u.set(&reading((0, 0), (40, 9000), true), at(2000)));
+        assert_eq!(u.current(2000).0, Some(LimitWindow { used_percentage: 0, resets_at: 0 }));
+        assert_eq!(u.blocked_until(2000), None);
+        // A session's old window does not come back; a new one starts it.
+        assert!(!u.merge("b", &limits(Some((90, 1000)), None), at(2010)));
+        assert_eq!(five(&u), Some(0));
+        assert!(u.merge("a", &limits(Some((1, 8000)), None), at(2020)));
+        assert_eq!(u.five_hour, Some(LimitWindow { used_percentage: 1, resets_at: 8000 }));
     }
 
     #[test]
     fn when_a_reached_limit_resets() {
         let mut u = PlanUsage::default();
-        u.merge(&limits(Some((100, 1000)), Some((60, 9000))), 1);
+        u.merge("a", &limits(Some((100, 1000)), Some((60, 9000))), 1);
         assert_eq!(u.blocked_until(500), Some(1000));
         assert_eq!(u.blocked_until(1000), None, "the 5-hour window has reset");
         // Both full: the weekly reset is the one that matters.
-        u.merge(&limits(None, Some((100, 9000))), 2);
+        u.merge("a", &limits(None, Some((100, 9000))), 2);
         assert_eq!(u.blocked_until(500), Some(9000));
         let mut near = PlanUsage::default();
-        near.merge(&limits(Some((97, 1000)), Some((50, 9000))), 1);
+        near.merge("a", &limits(Some((97, 1000)), Some((50, 9000))), 1);
         assert_eq!(near.blocked_until(500), None);
         assert_eq!(near.reset_for_rate_limit(500), Some(1000));
         assert_eq!(PlanUsage::default().reset_for_rate_limit(0), None);

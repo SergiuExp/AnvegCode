@@ -32,6 +32,13 @@ pub struct ModelHandle(pub Entity<AppModel>);
 
 impl Global for ModelHandle {}
 
+/// Plan usage this recent is not read again (Claude Code itself keeps its
+/// numbers for a minute).
+const PLAN_FRESH: Duration = Duration::from_secs(60);
+
+/// The wait after Claude Code could not read the plan's usage.
+const PLAN_RETRY: Duration = Duration::from_secs(5 * 60);
+
 /// The app model.
 pub fn model(cx: &App) -> Entity<AppModel> {
     cx.global::<ModelHandle>().0.clone()
@@ -190,6 +197,10 @@ pub struct AppModel {
     pub plan_usage: PlanUsage,
     /// Repaints when the next limit resets.
     plan_reset_task: Option<Task<()>>,
+    /// Asking Claude Code for the plan's usage right now.
+    pub plan_reading: bool,
+    /// Not asked again before this.
+    plan_read_after: Option<Instant>,
     _hook_task: Option<Task<()>>,
 }
 
@@ -242,6 +253,8 @@ impl AppModel {
             commit_messages_task: None,
             plan_usage: PlanUsage::default(),
             plan_reset_task: None,
+            plan_reading: false,
+            plan_read_after: None,
             _hook_task: None,
         };
         this.start_hooks(cx);
@@ -947,6 +960,9 @@ impl AppModel {
                 if this
                     .update(cx, |this, cx| {
                         this.note_plan_usage(&message, cx);
+                        if message.event == "SessionStart" {
+                            this.read_plan_usage(cx);
+                        }
                         cx.emit(ModelEvent::Hook(Box::new(message)))
                     })
                     .is_err()
@@ -965,10 +981,53 @@ impl AppModel {
         let Some(line) = &message.status_line else {
             return;
         };
-        if self.plan_usage.merge(line, message.ts) {
+        let source = message.terminal_id.as_deref().unwrap_or(&message.session_id);
+        if self.plan_usage.merge(source, line, message.ts) {
             self.schedule_plan_reset(cx);
             cx.emit(ModelEvent::PlanUsageChanged);
         }
+    }
+
+    /// Ask Claude Code for the plan's usage, unless the numbers are recent.
+    /// A new session's status line has none until Claude's first reply, and
+    /// use elsewhere (claude.ai, another terminal) shows no other way.
+    pub fn read_plan_usage(&mut self, cx: &mut Context<Self>) {
+        let age = anveg_core::time::now_millis() - self.plan_usage.updated_ms;
+        if self.plan_reading
+            || !self.settings.session_status_line
+            || (0..PLAN_FRESH.as_millis() as i64).contains(&age)
+            || self.plan_read_after.is_some_and(|at| Instant::now() < at)
+        {
+            return;
+        }
+        let (Some(claude), Some(env)) = (self.claude_path(), self.child_env.clone()) else {
+            return;
+        };
+        let cwd = self.paths.support_dir.clone();
+        self.plan_reading = true;
+        cx.emit(ModelEvent::PlanUsageChanged);
+        let task = cx.background_spawn(async move { anveg_core::plan_read::read_plan_usage(&claude, &env, &cwd) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.plan_reading = false;
+                let wait = match result {
+                    Ok(Some(reading)) => {
+                        this.plan_usage.set(&reading, anveg_core::time::now_millis());
+                        this.schedule_plan_reset(cx);
+                        if reading.fresh { PLAN_FRESH } else { PLAN_RETRY }
+                    }
+                    Ok(None) => PLAN_RETRY,
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "could not read the plan's usage");
+                        PLAN_RETRY
+                    }
+                };
+                this.plan_read_after = Some(Instant::now() + wait);
+                cx.emit(ModelEvent::PlanUsageChanged);
+            });
+        })
+        .detach();
     }
 
     /// Wake when the soonest limit resets, so the meter stops showing old
@@ -976,7 +1035,7 @@ impl AppModel {
     fn schedule_plan_reset(&mut self, cx: &mut Context<Self>) {
         let now = anveg_core::time::now_millis() / 1000;
         let (five, week) = self.plan_usage.current(now);
-        let Some(next) = [five, week].into_iter().flatten().map(|w| w.resets_at).min() else {
+        let Some(next) = [five, week].into_iter().flatten().map(|w| w.resets_at).filter(|at| *at > now).min() else {
             self.plan_reset_task = None;
             return;
         };
