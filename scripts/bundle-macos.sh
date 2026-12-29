@@ -65,6 +65,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Lets Claude and the commands you run in $NAME reach devices on your local network, such as a phone you test on.</string>
 </dict>
 </plist>
 PLIST
@@ -72,14 +73,16 @@ PLIST
 # Signature for local use (not notarized): the helper first, then the
 # bundle. A real identity (the first "Apple Development" one, or
 # SIGN_IDENTITY) keeps the designated requirement the same across builds,
-# so the Keychain's "Always Allow" survives updates; an ad-hoc signature
-# (SIGN_IDENTITY=-, or no identity found) is tied to this build's hash.
+# so the Keychain's "Always Allow" and the Local Network permission can
+# survive updates; an ad-hoc signature (SIGN_IDENTITY=-, or no identity
+# found) is tied to this build's hash. Changing BUNDLE_ID makes it a new
+# app to macOS, which asks for its permissions again.
 if [ -z "${SIGN_IDENTITY:-}" ]; then
   SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
     | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*"$/\1/p' | head -1)
   SIGN_IDENTITY=${SIGN_IDENTITY:--}
 fi
-[ "$SIGN_IDENTITY" = - ] && echo "Signing ad hoc: the Keychain will ask again after each build." >&2
+[ "$SIGN_IDENTITY" = - ] && echo "Signing ad hoc: the Keychain and Local Network permissions may be asked for again after each build." >&2
 codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/anveg-hook"
 codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --verbose=1 "$APP"
