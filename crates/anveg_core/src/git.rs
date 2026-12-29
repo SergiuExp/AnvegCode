@@ -151,7 +151,7 @@ impl Git {
         rel.extend(self.gitlinks(repo));
         rel.into_iter()
             .map(|r| repo.join(r))
-            .filter(|p| p.join(".git").exists())
+            .filter(|p| is_repo_root(p))
             .collect()
     }
 
@@ -1486,6 +1486,23 @@ pub fn is_auth_failure(message: &str) -> bool {
 // ---------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------
+
+/// Whether `dir` is the top of a repository or a linked worktree now: it
+/// has a `.git` folder, or a `.git` file whose repository still exists. (A
+/// worktree's `.git` is a file; removing the worktree takes away what it
+/// points to, sometimes leaving the file.)
+pub fn is_repo_root(dir: &Path) -> bool {
+    let dot_git = dir.join(".git");
+    if dot_git.is_dir() {
+        return true;
+    }
+    std::fs::read_to_string(&dot_git).is_ok_and(|text| {
+        text.trim_end()
+            .strip_prefix("gitdir: ")
+            // (join keeps an absolute path as it is.)
+            .is_some_and(|to| dir.join(to).is_dir())
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worktree {
@@ -3084,6 +3101,34 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         assert!(git.git_dir(&dir)?.ends_with(".git"));
         let wt = git.worktrees(&dir)?;
         assert_eq!(wt[0].branch.as_deref(), Some("main"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_worktree_is_no_repository() -> Result<()> {
+        let (_t, dir) = repo()?;
+        let git = Git::default();
+        sh(&dir, "git commit -qm i --allow-empty")?;
+        sh(&dir, "for n in a b c; do git worktree add -q -b $n .claude/worktrees/$n; done")?;
+        let at = |n: &str| dir.join(".claude/worktrees").join(n);
+        let all = vec![dir.clone(), at("a"), at("b"), at("c")];
+        assert_eq!(git.find_repos_with_inner(std::slice::from_ref(&dir)), all);
+        assert!(all.iter().all(|r| is_repo_root(r)));
+
+        // Removed; its folder left behind without a repository; and the
+        // `.git` file gone, where git would answer for the outer one.
+        sh(&dir, "git worktree remove .claude/worktrees/a")?;
+        sh(&dir, "rm -r .git/worktrees/b && touch .claude/worktrees/b/left")?;
+        sh(&dir, "rm .claude/worktrees/c/.git && touch .claude/worktrees/c/left")?;
+        assert!(is_repo_root(&dir));
+        assert!(!is_repo_root(&at("a")));
+        assert!(!is_repo_root(&at("b")));
+        assert!(!is_repo_root(&at("c")));
+        assert_eq!(git.find_repos_with_inner(std::slice::from_ref(&dir)), vec![dir.clone()]);
+
+        // A relative link, as submodules have.
+        sh(&dir, "mkdir -p sub .git/modules/sub && echo 'gitdir: ../.git/modules/sub' > sub/.git")?;
+        assert!(is_repo_root(&dir.join("sub")));
         Ok(())
     }
 

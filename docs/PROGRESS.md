@@ -2945,3 +2945,28 @@ This changes the earlier rule "no extra requests" (2026-11-28): Claude Code now 
 - [ ] Open the usage panel after a few minutes: it says "Updating…", then "Updated just now".
 - [ ] Start a session after the 5-hour limit has reset: 0% and "Starts with your next message", or the new window's numbers.
 - [ ] No keychain prompt appears when a session starts.
+
+---
+
+## Removed worktrees stayed in the Git tab (2026-12-29)
+
+In one project Claude Code made several worktrees, merged them and removed them. The Git tab went on listing them, with their uncommitted files in the count, until the app was restarted.
+
+**Why.** Claude's worktrees are in `.claude/worktrees/` inside the project, so each is listed as a repository of its own. Repositories were only ever added to the list. In a removed one `git status` fails, and the app then kept the last status it had.
+
+**Fixed**
+- Each refresh checks that a listed repository is still there (`git::is_repo_root`: a `.git` folder, or a `.git` file that points to an existing one). One that is gone leaves the list and the count, and is no longer watched. This also covers a folder left behind without its repository, where git would answer for the outer one.
+- A repository where git only failed for now keeps its last status, as before.
+- The panel stays on the repository it shows when the list changes; it remembered a position before, so it could have moved to another one. When the shown one is gone, it goes to the main one.
+- Diff tabs of a removed worktree close, unless they have unsaved edits.
+- A refresh that ran while the list changed could give one repository's status to another for a moment. Results go by path now.
+- A worktree outside the project that comes, goes or changes branch updates the Worktrees list at once.
+- Switching repositories with the buttons at the top now also switches to that repository's unfinished commit message right away.
+
+**Verified (Linux)**
+- Three worktrees with 4 new files each, the Git tab on one of them, then committed, merged and removed: the old build kept all three and a count of 12; the new one shows the main repository with nothing to commit. With an open diff from a removed worktree, the tab closed and the other worktree stayed. No refresh ran in the 10 seconds after.
+- New tests: worktrees removed in three ways, dropping them in a refresh, and which changes in `.git/worktrees` count.
+- **Not run on a Mac.**
+
+**Manual checks (Mac)**
+- [ ] Have Claude work in worktrees, merge and remove them, with the Git tab open and with another tab open: they leave the Git tab and the count.

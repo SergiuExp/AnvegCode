@@ -70,6 +70,17 @@ impl ProjectWindow {
                 continue;
             };
             let store = self.git_store.read(cx);
+            // Its repository is gone (a removed worktree).
+            if store.discovered
+                && !store.repos.iter().any(|r| &r.root == repo)
+                && !anveg_core::git::is_repo_root(repo)
+            {
+                let unsaved = matches!(&doc.view, Some(DocView::SplitDiff(d)) if d.read(cx).has_unsaved_edits());
+                if !unsaved {
+                    todo.push((doc.key.clone(), Fate::Close));
+                }
+                continue;
+            }
             // Status not known (still loading, or git failed): leave it.
             let Some(status) = store.repos.iter().find(|r| &r.root == repo).and_then(|r| r.status.as_ref())
             else {

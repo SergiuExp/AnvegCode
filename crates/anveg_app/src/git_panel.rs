@@ -51,6 +51,8 @@ mod branches;
 pub struct RepoState {
     pub root: PathBuf,
     pub git_dir: PathBuf,
+    /// Its root had a `.git` when it was found, so without one it is gone.
+    has_dot_git: bool,
     /// What git ignores, as of the last status; the watcher's thread reads
     /// it to skip changes that can't show.
     ignored: Arc<RwLock<Arc<Ignored>>>,
@@ -71,8 +73,63 @@ pub struct Uncommitted {
     pub conflicts: usize,
 }
 
-/// One repository's `git status`, worktrees and operation in progress.
-type RefreshResult = (Result<Status, String>, Vec<Worktree>, Option<InProgress>);
+/// What a refresh read about one repository.
+struct Refreshed {
+    root: PathBuf,
+    /// The root has a `.git` (see [`git::is_repo_root`]).
+    dot_git: bool,
+    status: Result<Status, String>,
+    worktrees: Vec<Worktree>,
+    in_progress: Option<InProgress>,
+}
+
+impl RepoState {
+    fn new(root: PathBuf, git_dir: PathBuf, has_dot_git: bool) -> Self {
+        Self {
+            root,
+            git_dir,
+            has_dot_git,
+            ignored: Arc::default(),
+            status: None,
+            worktrees: Vec::new(),
+            error: None,
+            latest_run: None,
+            in_progress: None,
+        }
+    }
+}
+
+/// Take over what a refresh read, and drop the repositories that are gone
+/// (Claude removes a worktree once its work is merged): git can't read
+/// them, so their last status would stay forever. Returns whether any went.
+fn apply_refresh(repos: &mut Vec<RepoState>, results: Vec<Refreshed>) -> bool {
+    let mut gone = false;
+    for new in results {
+        // By path: the list may have changed during the refresh.
+        let Some(i) = repos.iter().position(|r| r.root == new.root) else {
+            continue;
+        };
+        if repos[i].has_dot_git && !new.dot_git {
+            repos.remove(i);
+            gone = true;
+            continue;
+        }
+        let repo = &mut repos[i];
+        repo.in_progress = new.in_progress;
+        match new.status {
+            Ok(mut s) => {
+                if let Ok(mut ignored) = repo.ignored.write() {
+                    *ignored = Arc::new(std::mem::take(&mut s.ignored));
+                }
+                repo.status = Some(s);
+                repo.error = None;
+            }
+            Err(e) => repo.error = Some(e),
+        }
+        repo.worktrees = new.worktrees;
+    }
+    gone
+}
 
 pub struct GitStore {
     project: Uuid,
@@ -224,7 +281,8 @@ impl GitStore {
                 .into_iter()
                 .map(|root| {
                     let git_dir = git.git_dir(&root).unwrap_or_else(|_| root.join(".git"));
-                    (root, git_dir)
+                    let has_dot_git = git::is_repo_root(&root);
+                    (root, git_dir, has_dot_git)
                 })
                 .collect::<Vec<_>>()
         });
@@ -232,25 +290,23 @@ impl GitStore {
             let found = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.discovering = false;
+                // One already listed keeps what is known about it.
+                let mut old = std::mem::take(&mut this.repos);
                 this.repos = found
                     .into_iter()
-                    .map(|(root, git_dir)| RepoState {
-                        root,
-                        git_dir,
-                        ignored: Arc::default(),
-                        status: None,
-                        worktrees: Vec::new(),
-                        error: None,
-                        latest_run: None,
-                        in_progress: None,
+                    .map(|(root, git_dir, has_dot_git)| {
+                        match old.iter().position(|r| r.root == root && r.git_dir == git_dir) {
+                            Some(i) => RepoState { has_dot_git, ..old.swap_remove(i) },
+                            None => RepoState::new(root, git_dir, has_dot_git),
+                        }
                     })
                     .collect();
                 this.discovered = true;
+                if this.active {
+                    this.watch(cx);
+                }
                 // (refresh would look for repositories again when none.)
                 if !this.repos.is_empty() {
-                    if this.active {
-                        this.watch(cx);
-                    }
                     this.refresh(cx);
                 }
                 cx.notify();
@@ -330,14 +386,15 @@ impl GitStore {
         let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.root.clone()).collect();
         let task = cx.background_spawn(async move {
             let started = std::time::Instant::now();
-            let results: Vec<RefreshResult> = roots
-                .iter()
-                .map(|root| {
-                    (
-                        git.status(root).map_err(|e| format!("{e:#}")),
-                        git.worktrees(root).unwrap_or_default(),
-                        git.in_progress(root),
-                    )
+            let results: Vec<Refreshed> = roots
+                .into_iter()
+                .map(|root| Refreshed {
+                    status: git.status(&root).map_err(|e| format!("{e:#}")),
+                    worktrees: git.worktrees(&root).unwrap_or_default(),
+                    in_progress: git.in_progress(&root),
+                    // Last: it may be removed while git reads it.
+                    dot_git: git::is_repo_root(&root),
+                    root,
                 })
                 .collect();
             (results, started.elapsed().as_millis())
@@ -349,20 +406,7 @@ impl GitStore {
                 this.refreshing = false;
                 this.last_refresh_ms = ms;
                 tracing::debug!(ms, "git status refreshed");
-                for (repo, (status, worktrees, in_progress)) in this.repos.iter_mut().zip(results) {
-                    repo.in_progress = in_progress;
-                    match status {
-                        Ok(mut s) => {
-                            if let Ok(mut ignored) = repo.ignored.write() {
-                                *ignored = Arc::new(std::mem::take(&mut s.ignored));
-                            }
-                            repo.status = Some(s);
-                            repo.error = None;
-                        }
-                        Err(e) => repo.error = Some(e),
-                    }
-                    repo.worktrees = worktrees;
-                }
+                let gone = apply_refresh(&mut this.repos, results);
                 cx.notify();
                 // A folder became a repository of its own (git init in
                 // it, a clone): list it too.
@@ -370,11 +414,12 @@ impl GitStore {
                     r.status.as_ref().is_some_and(|s| {
                         s.inner_repos().any(|p| {
                             let path = r.root.join(p);
-                            path.join(".git").exists() && !this.repos.iter().any(|o| o.root == path)
+                            git::is_repo_root(&path) && !this.repos.iter().any(|o| o.root == path)
                         })
                     })
                 });
-                if unknown {
+                // One is gone: look again too, which also stops watching it.
+                if unknown || gone {
                     this.discover(cx);
                     return;
                 }
@@ -438,9 +483,22 @@ fn matters(path: &Path, git_dir: &Path) -> bool {
                 || s.starts_with("rebase-merge")
                 || s.starts_with("rebase-apply")
                 || s.starts_with("refs")
+                || is_worktree_entry(rel)
         }
         Err(_) => true,
     }
+}
+
+/// `worktrees`, `worktrees/<name>` or its `HEAD`, in the git dir: a linked
+/// worktree came, went or changed branch (it may be outside the project).
+fn is_worktree_entry(rel: &Path) -> bool {
+    let mut parts = rel.components().map(|c| c.as_os_str());
+    parts.next().is_some_and(|p| p == "worktrees")
+        && match (parts.next(), parts.next(), parts.next()) {
+            (_, None, _) => true,
+            (_, Some(file), None) => file == "HEAD",
+            _ => false,
+        }
 }
 
 /// Whether git ignores `path`, in the repository at `root`.
@@ -531,6 +589,8 @@ pub struct GitPanel {
     ignored: Option<IgnoredList>,
     show_ignored: bool,
     repo: usize,
+    /// The root of that repository: the list can change around it.
+    shown_root: Option<PathBuf>,
     view: View,
     /// The commit message: one field, its first line the summary.
     message: Entity<TextareaState>,
@@ -584,6 +644,7 @@ impl GitPanel {
         let subs = vec![
             cx.observe(&branch_menu, |_, _, cx| cx.notify()),
             cx.observe_in(&store, window, |this, _, window, cx| {
+                this.follow_repo(window, cx);
                 this.sync_draft(window, cx);
                 this.prune_excluded(cx);
                 cx.notify();
@@ -608,6 +669,7 @@ impl GitPanel {
             ignored: None,
             show_ignored: false,
             repo: 0,
+            shown_root: None,
             view: View::Changes,
             message,
             draft_repo: None,
@@ -1826,13 +1888,7 @@ impl GitPanel {
                             .label(label)
                             .toggled(i == self.repo).selected(i == self.repo)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.repo = i;
-                                this.load_view(window, cx);
-                                if this.show_ignored {
-                                    this.ignored = None;
-                                    this.load_ignored(cx);
-                                }
-                                cx.notify();
+                                this.show_repo(i, window, cx);
                             })),
                     );
                 }
@@ -2290,15 +2346,36 @@ impl GitPanel {
         let Some(i) = self.store.read(cx).repos.iter().position(|r| r.root == root) else {
             return;
         };
-        self.repo = i;
-        self.sync_draft(window, cx);
         self.view = View::Changes;
+        self.show_repo(i, window, cx);
+    }
+
+    /// Show the repository at `i` in the store's list.
+    fn show_repo(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo = i;
+        self.shown_root = self.repo_root(cx);
+        self.sync_draft(window, cx);
         self.load_view(window, cx);
         if self.show_ignored {
             self.ignored = None;
             self.load_ignored(cx);
         }
         cx.notify();
+    }
+
+    /// The store's list changed: stay on the shown repository, or go to the
+    /// main one when it is gone (a removed worktree).
+    fn follow_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let Some(shown) = &self.shown_root else {
+            self.shown_root = self.repo_root(cx);
+            return;
+        };
+        match store.repos.iter().position(|r| &r.root == shown) {
+            Some(i) => self.repo = i,
+            None if store.repos.is_empty() => {}
+            None => self.show_repo(0, window, cx),
+        }
     }
 
     fn ask_include_inner(&mut self, rel: String, _: &mut Window, cx: &mut Context<Self>) {
@@ -3381,4 +3458,69 @@ fn activity_summary(e: &Activity) -> String {
         };
     }
     "nothing new".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(root: &str, dot_git: bool, status: Result<Status, String>) -> Refreshed {
+        Refreshed { root: root.into(), dot_git, status, worktrees: Vec::new(), in_progress: None }
+    }
+
+    fn on(branch: &str) -> Status {
+        let mut s = Status::default();
+        s.branch.head = Some(branch.to_owned());
+        s
+    }
+
+    fn heads(repos: &[RepoState]) -> Vec<(String, Option<String>)> {
+        repos
+            .iter()
+            .map(|r| {
+                let head = r.status.as_ref().and_then(|s| s.branch.head.clone());
+                (r.root.to_string_lossy().into_owned(), head)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_refresh_drops_removed_worktrees() {
+        let new = |root: &str, dot_git| RepoState::new(root.into(), Path::new(root).join(".git"), dot_git);
+        let mut repos = vec![new("/p", true), new("/p/w1", true), new("/p/w2", true), new("/odd", false)];
+        let first = vec![
+            read("/p", true, Ok(on("main"))),
+            read("/p/w1", true, Ok(on("w1"))),
+            read("/p/w2", true, Ok(on("w2"))),
+            read("/odd", false, Ok(on("odd"))),
+        ];
+        assert!(!apply_refresh(&mut repos, first), "a root that never had a .git is not gone");
+        // w1 was removed. Its folder may remain, where git answers for /p.
+        let second = vec![
+            read("/p", true, Ok(on("main"))),
+            read("/p/w1", false, Ok(on("main"))),
+            // Git failed, but it is there: its last status stays.
+            read("/p/w2", true, Err("busy".into())),
+            // Not in the list any more.
+            read("/other", true, Ok(on("x"))),
+        ];
+        assert!(apply_refresh(&mut repos, second));
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            heads(&repos),
+            [("/p".into(), some("main")), ("/p/w2".into(), some("w2")), ("/odd".into(), some("odd"))]
+        );
+        assert_eq!(repos[1].error.as_deref(), Some("busy"));
+    }
+
+    #[test]
+    fn worktrees_coming_and_going_matter() {
+        let git = Path::new("/p/.git");
+        for p in ["worktrees", "worktrees/a", "worktrees/a/HEAD", "index", "refs/heads/x"] {
+            assert!(matters(&git.join(p), git), "{p}");
+        }
+        for p in ["worktrees/a/index", "worktrees/a/logs/HEAD", "objects/ab/cd", "logs/HEAD"] {
+            assert!(!matters(&git.join(p), git), "{p}");
+        }
+    }
 }
